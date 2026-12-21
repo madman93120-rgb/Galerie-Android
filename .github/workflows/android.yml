@@ -1,0 +1,48 @@
+name: Galerie Android ARM64
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  assemble:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: LibreStatic/lightforge
+          ref: 89e09cc458620ba4fd199176e8d80bfbc5937b2a
+          persist-credentials: false
+          path: upstream
+      - name: Préparer Android et les sources
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "76805e32c009c0cf0dd5d206bddc9fb22ea42e84db904b764f3047de095493f3  upstream/gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.3.13750724" "cmake;3.22.1"
+          python3 prepare.py
+      - name: Compilation sans signature
+        working-directory: upstream
+        run: |
+          bash gradlew :app:assembleOfflineRelease --no-daemon --no-configuration-cache --max-workers=3 -Plightforge.allFilesAccess=false -Plightforge.abis=arm64-v8a -Plightforge.versionCode=$((10002 + GITHUB_RUN_NUMBER))
+          cp app/build/outputs/apk/offline/release/*unsigned.apk ../galerie-unsigned.apk
+      - name: Vérifier les architectures
+        run: |
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("galerie-unsigned.apk") as z:
+              assert {p.split('/')[1] for p in z.namelist() if p.startswith('lib/')} == {'arm64-v8a'}
+              assert 'assets/galerie-feed.txt' not in z.namelist()
+          PY
+          sha256sum galerie-unsigned.apk
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Galerie-ARM64-${{ github.run_number }}
+          path: galerie-unsigned.apk
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
