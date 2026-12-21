@@ -1064,3 +1064,114 @@ class ImadReceive : ComponentActivity() {
     }
 }
 ''',encoding='utf-8')
+
+# PIN optionnel pour les nouveaux coffres, sans modifier les profils existants.
+door=k/"ImadDoor.kt"
+edit(door,'        var code by remember { mutableStateOf("") }','''        val options = remember { getSharedPreferences("imad-door-options",0) }
+        var withoutPin by remember { mutableStateOf(!fresh && options.getBoolean("noPin",false)) }
+        var code by remember { mutableStateOf("") }''')
+edit(door,'Choisis un PIN indépendant de 6 à 12 chiffres. Sans ce code ou après désinstallation, les fichiers seront irrécupérables.', 'Choisis de 0 à 12 chiffres. En cas de PIN oublié ou de désinstallation, les fichiers seront irrécupérables.')
+edit(door,'            OutlinedTextField(code,','''            if (fresh) Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = withoutPin, onCheckedChange = {
+                    withoutPin = it
+                    code = ""
+                    repeatCode = ""
+                    error = ""
+                },enabled = !busy)
+                Text("Sans PIN (0 chiffre)")
+            }
+            if (withoutPin) Text("Toute personne qui accède au téléphone déverrouillé peut ouvrir ce coffre.")
+            if (!withoutPin) OutlinedTextField(code,''')
+edit(door,'            if (fresh) OutlinedTextField(repeatCode,','            if (fresh && !withoutPin) OutlinedTextField(repeatCode,')
+edit(door,'!busy && code.length >= 6','!busy && (withoutPin || code.length in 1..12)')
+edit(door,'                        val input = code','                        val input = if (withoutPin) "imad-no-pin-v1" else code')
+edit(door,'                                val result = withContext(Dispatchers.IO) { store.open(input,fresh) }','''                                val mode = withoutPin
+                                val result = withContext(Dispatchers.IO) {
+                                    synchronized(Locker::class.java) {
+                                    if (fresh && !store.config.exists()) {
+                                        check(options.edit().putBoolean("noPin",mode).commit())
+                                    }
+                                    store.open(input,fresh)
+                                    }
+                                }''')
+edit(door,'else if (fresh) "Créer" else "Ouvrir"','else if (fresh && withoutPin) "Créer sans PIN" else if (fresh) "Créer" else "Ouvrir"')
+
+edit(source("LibraryDao.kt"),'''@Dao
+interface LibraryDao {''','''data class GalerieAnalysisCounts(val total: Long, val processed: Long, val labels: Long, val texts: Long)
+
+@Dao
+interface LibraryDao {
+    @Query("""
+SELECT COUNT(*) AS total,
+COALESCE(SUM(CASE WHEN hasLabel = 1 AND hasText = 1 THEN 1 ELSE 0 END), 0) AS processed,
+COALESCE(SUM(hasLabel), 0) AS labels,
+COALESCE(SUM(hasText), 0) AS texts
+FROM (
+SELECT EXISTS (SELECT 1 FROM media_label_runs r WHERE r.volumeName=m.volumeName
+    AND r.mediaStoreId=m.mediaStoreId AND r.generationModified=m.generationModified
+    AND r.modelVersion=:labelVersion) AS hasLabel,
+EXISTS (SELECT 1 FROM media_ocr o WHERE o.volumeName=m.volumeName
+    AND o.mediaStoreId=m.mediaStoreId AND o.generationModified=m.generationModified
+    AND o.modelVersion=:textVersion) AS hasText
+FROM media_items m WHERE m.mediaType=1 AND m.isAccessible=1 AND m.isTrashed=0
+) AS candidates
+    """)
+    suspend fun galerieAnalysisCounts(labelVersion: String, textVersion: String): GalerieAnalysisCounts
+''')
+edit(g,'    fun trashSearchHits(selected:', '''    suspend fun readGalleryCounts(): List<Long>? = withContext(Dispatchers.IO) {
+        val active = runtime.value ?: return@withContext null
+        val counts = active.database.libraryDao().galerieAnalysisCounts(
+            ImageLabelMlEngine.ModelVersion, com.librestatic.lightforge.core.ml.OcrMlEngine.ModelVersion
+        )
+        listOf(counts.total, counts.processed, counts.labels, counts.texts)
+    }
+
+    fun trashSearchHits(selected:''')
+edit(p,'                            onDeleteDetectedContent = viewModel::deleteAllLocalAnalysisData,','''                            onDeleteDetectedContent = viewModel::deleteAllLocalAnalysisData,
+                            readGalleryCounts = viewModel::readGalleryCounts,''')
+edit(s,'import androidx.compose.foundation.Image\n','''import androidx.compose.foundation.Image
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+''')
+edit(s,'    onDeleteDetectedContent: () -> Unit,','''    onDeleteDetectedContent: () -> Unit,
+    readGalleryCounts: suspend () -> List<Long>? = { null },''')
+edit(s,'''            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.search_analysis_body))''',r'''            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val counts by produceState<List<Long>?>(null, detectedContentEnabled) {
+                    while (true) {
+                        value = try { readGalleryCounts() }
+                            catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                            catch (_: Exception) { emptyList<Long>() }
+                        kotlinx.coroutines.delay(4000L)
+                    }
+                }
+                val data = counts
+                Text("Analyse des photos", style = MaterialTheme.typography.titleMedium)
+                when {
+                    data == null -> Text("Calcul en cours…")
+                    data.size != 4 -> Text("Progression indisponible. Nouvelle tentative automatique.")
+                    data[0] == 0L -> Text("Aucune photo accessible pour le moment.")
+                    else -> {
+                        val total = data[0]
+                        val completed = data[1]
+                        val left = total - completed
+                        val percent = completed * 100L / total
+                        Text(percent.toString() + " % · " + completed + " / " + total, style = MaterialTheme.typography.titleLarge)
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { completed.toFloat() / total.toFloat() },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(when (left) {
+                            0L -> "Toutes les photos détectées ont été analysées."
+                            1L -> "1 photo restante"
+                            else -> left.toString() + " photos restantes"
+                        })
+                        Text("Objets et tags · " + data[2] + " / " + total +
+                            "\nLecture du texte · " + data[3] + " / " + total,
+                            style = MaterialTheme.typography.bodyMedium)
+                        Text("Une photo est comptée une seule fois après les deux analyses. Les visages sont traités séparément.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (!detectedContentEnabled) Text("Analyse désactivée. Appuie sur Activer pour reprendre.")
+                Text(stringResource(R.string.search_analysis_body))''')
