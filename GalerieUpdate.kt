@@ -77,6 +77,7 @@ private suspend fun getUpdate(ctx: Context, progress: suspend (String) -> Unit):
                 val buffer = ByteArray(65536)
                 var total = 0L
                 var previous = -1L
+                val started = android.os.SystemClock.elapsedRealtime()
                 while (true) {
                     job.ensureActive()
                     val n = input.read(buffer)
@@ -88,7 +89,10 @@ private suspend fun getUpdate(ctx: Context, progress: suspend (String) -> Unit):
                     val percent = total * 100 / size
                     if (percent != previous) {
                         previous = percent
-                        progress("Téléchargement · " + percent + " %")
+                        val elapsed = (android.os.SystemClock.elapsedRealtime() - started).coerceAtLeast(1L)
+                        val speed = if (elapsed < 500L) "" else
+                            String.format(java.util.Locale.FRANCE, " · %.1f Mo/s", total / (elapsed * 1000.0))
+                        progress("GitHub · " + percent + " %" + speed)
                     }
                 }
                 check(total == size)
@@ -137,7 +141,7 @@ internal fun GalerieUpdateButton() {
                 val file = withContext(Dispatchers.IO) {
                     getUpdate(ctx.applicationContext) { status -> withContext(Dispatchers.Main) { message = status } }
                 }
-                if (file == null) message = "Galerie Imad est à jour."
+                if (file == null) message = "Galerie Imad est à jour sur GitHub."
                 else if (ctx.packageManager.canRequestPackageInstalls()) install(file)
                 else {
                     pending = file
