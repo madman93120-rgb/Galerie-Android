@@ -1175,3 +1175,134 @@ edit(s,'''            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 }
                 if (!detectedContentEnabled) Text("Analyse désactivée. Appuie sur Activer pour reprendre.")
                 Text(stringResource(R.string.search_analysis_body))''')
+
+
+# Separate Android approval, verification and local refresh from the selection count.
+edit(g,'    fun onSystemActionResult(requestId: Long, approved: Boolean) {','''    private val trashSync = MutableStateFlow<String?>(null)
+    val trashSyncStatus = trashSync.asStateFlow()
+
+    fun onSystemActionResult(requestId: Long, approved: Boolean) {''')
+edit(g,'            val removedKeys = approvedTargets.mapTo(HashSet()) { it.key }','''            val deleting = approvedAction == MediaAction.Delete
+            val syncing = approved && deleting
+            if (deleting && !approved) galerieNotice("Suppression annulée ou refusée.")
+            val start = coordinator.snapshot.value.progress
+            if (syncing) trashSync.value = "Vérification de la suppression par Android…"
+            val removedKeys = approvedTargets.mapTo(HashSet()) { it.key }
+            try {''')
+edit(g,'            if (approved) approvedTargets.forEach { runtime.value?.synchronizer?.applyRowHint(it.key) }','''            if (approved) {
+                val sync = runtime.value?.synchronizer
+                withContext(Dispatchers.IO) {
+                    approvedTargets.forEachIndexed { index, target ->
+                        if (syncing) trashSync.value = "Actualisation de la galerie · " +
+                            (start.accounted + index + 1) + " / " + start.totalSelected
+                        sync?.applyRowHint(target.key)
+                    }
+                }
+            }''')
+edit(g,'''                val completedProgress = snapshot.progress
+                runtime.value?.activity?.let { activity ->''','''                val completedProgress = snapshot.progress
+                if (syncing) {
+                    val confirmed = completedProgress.completed
+                    val unknown = completedProgress.totalSelected - confirmed
+                    galerieNotice("Suppressions confirmées : " + confirmed +
+                        if (unknown > 0) " · Non confirmées : " + unknown else "")
+                }
+                runtime.value?.activity?.let { activity ->''')
+edit(g,'''                favoriteImportCursor = null
+                savedStateHandle[FavoriteImportStateKey] = null
+            }
+        }
+    }
+
+    /** The grids an approved action''','''                favoriteImportCursor = null
+                savedStateHandle[FavoriteImportStateKey] = null
+            } else if (syncing && snapshot?.phase is com.librestatic.lightforge.core.mediastore.MediaActionPhase.RequestFailed) {
+                galerieNotice("Suppression non confirmée. Vérifie la corbeille.")
+            }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (!syncing) throw failure
+                releasePendingRemovals(pendingRemovalsFor(MediaAction.Delete), removedKeys)
+                galerieNotice("Actualisation interrompue. Vérifie la corbeille avant toute nouvelle suppression.")
+            } finally {
+                if (syncing) trashSync.value = null
+            }
+        }
+    }
+
+    /** The grids an approved action''')
+edit(p,'    val trashCount by viewModel.trashCount.collectAsState()','''    val trashCount by viewModel.trashCount.collectAsState()
+    val trashSyncMessage by viewModel.trashSyncStatus.collectAsState()''')
+edit(p,'                    visible = selectionCount > 0 && !(activeRoute == SurfaceRoute.DeviceFolders','                    visible = selectionCount > 0 && !(activeRoute == SurfaceRoute.Trash && trashSyncMessage != null) && !(activeRoute == SurfaceRoute.DeviceFolders')
+edit(p,'                SurfaceRoute.Trash -> TrashContent(','''                SurfaceRoute.Trash -> if (trashSyncMessage != null) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                        Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                            androidx.compose.material3.CircularProgressIndicator()
+                            Text(trashSyncMessage.orEmpty(), modifier = Modifier.padding(16.dp))
+                        }
+                    }
+                } else TrashContent(''')
+edit(p,'if (trashCount > 0 && !trashSelectionMode && selectionCount == 0L)','if (trashSyncMessage == null && trashCount > 0 && !trashSelectionMode && selectionCount == 0L)')
+trashScreen=source("TrashContent.kt")
+edit(trashScreen,'''        thumbnailLoader == null || items.loadState.refresh is LoadState.Loading && items.itemCount == 0 -> {
+            Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) { GalleryLoadingIndicator() }
+        }''','''        thumbnailLoader == null || items.itemCount == 0 -> {
+            val delayed = androidx.compose.runtime.produceState(false, items) {
+                kotlinx.coroutines.delay(5000L)
+                value = true
+            }
+            Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (delayed.value || items.loadState.refresh is LoadState.Error) {
+                    androidx.compose.foundation.layout.Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("La liste n’est pas encore disponible.")
+                        androidx.compose.material3.TextButton(onClick = { items.refresh() }) { Text("Recharger la liste") }
+                    }
+                } else GalleryLoadingIndicator()
+            }
+        }''')
+
+
+edit(p, 'onPauseDetectedContent = { viewModel.setAllLocalAnalysisEnabled(false) },','onPauseDetectedContent = { viewModel.setContentAnalysisEnabled(false) },')
+edit(p, 'onEnablePeopleAnalysis = { viewModel.setPeopleAnalysisEnabled(true) },','''onEnablePeopleAnalysis = { viewModel.setPeopleAnalysisEnabled(true) },
+                            onPausePeopleAnalysis = { viewModel.setPeopleAnalysisEnabled(false) },''')
+edit(s, '    onEnablePeopleAnalysis: () -> Unit = {},','''    onEnablePeopleAnalysis: () -> Unit = {},
+    onPausePeopleAnalysis: () -> Unit = {},''')
+edit(s,'                Text("Analyse des photos", style = MaterialTheme.typography.titleMedium)','''                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Regroupement des visages", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    androidx.compose.material3.Switch(checked = peopleAnalysisEnabled, onCheckedChange = {
+                        if (it) onEnablePeopleAnalysis() else onPausePeopleAnalysis()
+                    })
+                }
+                Text("Regroupe les photos d’une même personne sur cet appareil.", style = MaterialTheme.typography.bodySmall)
+                androidx.compose.material3.HorizontalDivider()
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Tags et lecture du texte", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    androidx.compose.material3.Switch(checked = detectedContentEnabled, onCheckedChange = {
+                        if (it) onEnableDetectedContent() else onPauseDetectedContent()
+                    })
+                }
+                if (!detectedContentEnabled) Text("Analyse des tags désactivée")
+                Text("Progression des tags et du texte", style = MaterialTheme.typography.bodyMedium)''')
+data=s.read_text(encoding="utf-8")
+a=data.index('                if (!detectedContentEnabled) Text("Analyse désactivée.')
+b=data.index('                if (detectedContentEnabled) {',a)
+edit(s,data[a:b],'''                val rowColors = ListItemDefaults.colors(containerColor = Color.Transparent)
+''')
+edit(s,'''            TextButton(onClick = if (detectedContentEnabled) onPauseDetectedContent else onEnableDetectedContent) {
+                Text(stringResource(if (detectedContentEnabled) R.string.search_analysis_pause else R.string.search_analysis_enable))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { showDetectedContent = false })''','''            TextButton(onClick = { showDetectedContent = false })''')
+edit(s, 'Text(stringResource(R.string.search_analysis_delete), color = MaterialTheme.colorScheme.error)','Text("Supprimer les données de toutes les analyses", color = MaterialTheme.colorScheme.error)')
+
+
+collectionScreen=source("CollectionsContent.kt")
+peopleScreen=source("PeopleContent.kt")
+for screen, label in [(collectionScreen,"collections_people"),(peopleScreen,"people_title")]:
+    content=screen.read_text(encoding="utf-8")
+    token="stringResource(R.string."+label+")"
+    assert token in content
+    screen.write_text(content.replace(token,'"Regroupement"'),encoding="utf-8")
+assert "onPersonClick(person.clusterId)" in peopleScreen.read_text(encoding="utf-8")
