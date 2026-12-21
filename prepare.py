@@ -337,42 +337,40 @@ edit(drag,'''    enabled: Boolean = true,
 ): Modifier = composed {
     val currentItemAtIndex''','''    enabled: Boolean = true,
     swipeWhenSelecting: Boolean = false,
+    gridInset: androidx.compose.ui.unit.Dp = 0.dp,
 ): Modifier = composed {
+    val insetPx = with(LocalDensity.current) { gridInset.roundToPx() }
+    val currentInset by rememberUpdatedState(insetPx)
     val allowSwipe by rememberUpdatedState(swipeWhenSelecting)
     val currentItemAtIndex''')
 edit(drag,'''                val held = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
                 val index = indexAt(held.position) ?: return@awaitEachGesture''','''                val index = indexAt(down.position) ?: return@awaitEachGesture
-                val held = if (!allowSwipe) {
-                    awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
-                } else {
-                    // A horizontal stroke starts immediately. Let vertical scrolling, taps
-                    // and multi-touch pass through until we actually take the gesture.
-                    var last = down
-                    val accepted = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                        var horizontal = false
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val move = event.changes.singleOrNull() ?: break
-                            if (move.id != down.id || !move.pressed || move.isConsumed) break
-                            last = move
-                            val delta = move.position - down.position
-                            if (delta.getDistance() > viewConfiguration.touchSlop) {
-                                horizontal = kotlin.math.abs(delta.x) > kotlin.math.abs(delta.y)
-                                if (horizontal) move.consume()
-                                break
-                            }
+                if (currentItemAtIndex(index) == null) return@awaitEachGesture
+                var held = down
+                val accepted = withTimeoutOrNull(minOf(300L, viewConfiguration.longPressTimeoutMillis)) {
+                    var take = false
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val move = event.changes.singleOrNull() ?: break
+                        if (move.id != down.id || !move.pressed || move.isConsumed) break
+                        held = move
+                        val delta = move.position - down.position
+                        if (delta.getDistance() > viewConfiguration.touchSlop) {
+                            val horizontal = kotlin.math.abs(delta.x) > kotlin.math.abs(delta.y)
+                            take = move.uptimeMillis - down.uptimeMillis >= 160L || (allowSwipe && horizontal)
+                            if (take) move.consume()
+                            break
                         }
-                        horizontal
                     }
-                    if (accepted == false) return@awaitEachGesture
-                    last
-                }''')
+                    take
+                }
+                if (accepted == false) return@awaitEachGesture''')
 edit(drag,'''                paintThrough(index)
                 restartAutoScroll(held.position)''','''                paintThrough(index)
                 indexAt(held.position)?.let(::paintThrough)
-                restartAutoScroll(held.position)''')
+                if (accepted == true) restartAutoScroll(held.position)''')
 edit(drag,'if (change.isConsumed) break','if (change.isConsumed || event.changes.size > 1) break')
-edit(timeline,'.lazyGridDragSelection(','.lazyGridDragSelection(\n                swipeWhenSelecting = selectionMode,')
+edit(timeline,'.lazyGridDragSelection(','.lazyGridDragSelection(\n                gridInset = horizontalPadding,\n                swipeWhenSelecting = selectionMode,')
 edit(s,'import androidx.compose.foundation.combinedClickable','import com.librestatic.lightforge.core.designsystem.lazyGridDragSelection')
 edit(s,'.combinedClickable(onClick = onClick, onLongClick = onHold)', '.clickable(onClick = onClick)')
 edit(s,'modifier = Modifier.fillMaxSize().testTag(SEARCH_RESULTS_GRID_TEST_TAG),','''modifier = Modifier.fillMaxSize().testTag(SEARCH_RESULTS_GRID_TEST_TAG)
@@ -390,3 +388,30 @@ edit(s,'modifier = Modifier.fillMaxSize().testTag(SEARCH_RESULTS_GRID_TEST_TAG),
                         chosen = if (mark) chosen + key else chosen - key
                     },
                 ),''')
+
+edit(drag,'val down = awaitFirstDown(requireUnconsumed = false)','val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)')
+edit(drag,'''            fun indexAt(position: Offset): Int? =
+                state.layoutInfo.visibleItemsInfo''','''            fun indexAt(finger: Offset): Int? {
+                val layout = state.layoutInfo
+                val position = Offset(finger.x - currentInset, finger.y + layout.viewportStartOffset)
+                return layout.visibleItemsInfo''')
+edit(drag,'''                    ?.index
+
+            fun paintIndex''','''                    ?.index
+            }
+
+            fun paintIndex''')
+edit(drag,'24.dp.toPx()', '10.dp.toPx()')
+route=source("LibraryPhotosRoute.kt")
+data=route.read_text(encoding="utf-8")
+hint=data[data.index("        // The stack hint shows once"):data.index("        val showFilterBar =")]
+edit(route,hint,'''        // A temporary row here would move the grid during a long press.
+        var selectionHintShown by rememberSaveable { mutableStateOf(false) }
+        val hintContext = androidx.compose.ui.platform.LocalContext.current
+        LaunchedEffect(selectionMode) {
+            if (selectionMode && !selectionHintShown) {
+                selectionHintShown = true
+                android.widget.Toast.makeText(hintContext, R.string.timeline_stack_selection_hint, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+''')
