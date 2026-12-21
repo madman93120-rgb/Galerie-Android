@@ -1,0 +1,55 @@
+name: Publication Android
+on:
+  push:
+    branches: [main]
+    paths: ['release.json']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency: galerie-release
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Récupérer la compilation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(jq -er '.run|numbers' release.json)
+          gh run download "$run" -D build -p 'Galerie-ARM64-*' -R "$GITHUB_REPOSITORY"
+      - name: Reconstituer le fichier signé et vérifier son identité
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import base64, json, hashlib, re
+          data=json.loads(Path("release.json").read_text())
+          m=data["meta"]
+          assert m["package"]=="fr.imad.galerie" and type(m["versionCode"])==int
+          assert re.fullmatch(r"1\.0\.[0-9]+", m["versionName"])
+          apk,=Path("build").rglob("galerie-unsigned.apk")
+          u=apk.read_bytes()
+          assert hashlib.sha256(u).hexdigest()==data["unsigned"].lower()
+          i=data["offset"]
+          s=u[:i]+base64.b64decode(data["block"])+u[i:-22]+base64.b64decode(data["tail"])
+          assert len(s)==m["size"] and hashlib.sha256(s).hexdigest()==m["sha256"].lower()
+          Path("GalerieImad-%d.apk"%m["versionCode"]).write_bytes(s)
+          Path("latest.json").write_text(json.dumps(m))
+          PY
+          sdk=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$sdk" verify --print-certs GalerieImad-*.apk > cert.txt
+          grep -Fi 'certificate SHA-256 digest: c38852add07ec0095986f38774556029154634290588a2005b914c9b96b0063a' cert.txt
+          pkg=$("$(dirname "$sdk")/aapt2" dump badging GalerieImad-*.apk | grep '^package:')
+          code=$(jq -r .versionCode latest.json)
+          version=$(jq -r .versionName latest.json)
+          grep -F "name='fr.imad.galerie' versionCode='$code' versionName='$version'" <<< "$pkg"
+      - name: Publier la mise à jour
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -r .versionName latest.json)
+          gh release create "v$version" GalerieImad-*.apk latest.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "Galerie Imad $version" --notes "Android ARM64 · Téléchargement des mises à jour depuis la galerie."
