@@ -191,3 +191,143 @@ edit(k/"GalleryViewModel.kt",'    fun openSearchHit(hit: MediaSearchHit) {',''' 
     }
 
     fun openSearchHit(hit: MediaSearchHit) {''')
+
+def source(name):
+    files=[f for f in src.rglob(name) if "/src/main/" in f.as_posix()]
+    assert len(files)==1, files
+    return files[0]
+idx=source("MediaSearchIndex.kt")
+edit(source("LocalSearchSession.kt"),"const val Version = 5L","const val Version = 6L")
+anchor="internal fun MediaSearchDocument.genericDocument(): GenericDocument ="
+edit(idx,anchor,anchor+'''
+    withGalerieTags().indexedDocument()
+
+private fun MediaSearchDocument.withGalerieTags(): MediaSearchDocument {
+    val extra = galerieTags(ocrText)
+    return if (extra.isEmpty()) this else copy(canonicalLabels = (canonicalLabels + extra).distinct())
+}
+
+private fun MediaSearchDocument.indexedDocument(): GenericDocument =''')
+with idx.open("a",encoding="utf-8") as out:
+    out.write(r'''
+private val galerieMarks = Regex("\\p{M}+")
+private val galerieBreaks = Regex("[^a-z0-9]+")
+private fun galerieTags(raw: String?): List<String> {
+    if (raw.isNullOrBlank()) return emptyList()
+    val ascii = java.text.Normalizer.normalize(raw.lowercase(java.util.Locale.ROOT), java.text.Normalizer.Form.NFD)
+    val words = " " + galerieBreaks.replace(galerieMarks.replace(ascii, ""), " ") + " "
+    fun has(vararg hints: String) = hints.any { words.contains(" " + it + " ") }
+    val tags = linkedSetOf<String>()
+    fun tag(vararg values: String) { tags.addAll(values.toList()) }
+    when {
+        has("carte nationale d identite","carte d identite","identity card") -> tag("document","identité","identite","cni","carte")
+        has("titre de sejour","carte de sejour") -> tag("document","séjour","sejour")
+        has("permis de conduire","driving licence") -> tag("document","permis")
+        has("passeport","passport") && has("nationalite","nationality","nom","surname") -> tag("document","passeport")
+        has("ordonnance","prescription medicale") && has("mg","ml","docteur","dr","rpps","comprime","comprimes","pharmacie","traitement","posologie") -> tag("document","ordonnance","santé","sante")
+        has("bulletin de paie","bulletin de salaire") -> tag("document","salaire","paie")
+        has("facture","invoice") && has("total","ttc","tva","montant","a payer","echeance","ht","eur") -> {
+            tag("document","facture")
+            if (has("edf","electricite")) tag("électricité","electricite")
+            if (has("edf")) tag("edf")
+            if (has("gaz naturel")) tag("gaz")
+        }
+        has("releve d identite bancaire") && has("iban","bic") -> tag("document","banque","rib")
+        has("quittance de loyer") -> tag("document","loyer","logement")
+        has("avis d impot","avis d imposition") -> tag("document","impots","impôts")
+        has("ticket de caisse") -> tag("document","ticket","achat")
+    }
+    if ("document" !in tags) {
+        val gold = has("xauusd","xau usd")
+        val broker = has("metatrader","metatrader4","metatrader5","tradingview","mt4","mt5")
+        val crypto = has("btcusdt","btcusd","ethusdt","btc usdt","btc usd")
+        if (gold || crypto || broker || has("eurusd","gbpusd","usdjpy") ||
+            (has("buy","sell","achat","vente") && has("stop loss","take profit","spread","leverage"))) {
+            tag("trading")
+            if (gold) tag("xauusd","or")
+            if (crypto) tag("crypto")
+            if (has("metatrader","metatrader4","metatrader5","mt4","mt5")) tag("metatrader")
+            if (has("m1","m5","m15","m30","h1","h4","d1","candles")) tag("graphique")
+        }
+    }
+    return tags.toList()
+}
+''')
+
+p=k/"ProductionGalleryApp.kt"
+g=k/"GalleryViewModel.kt"
+timeline=source("PagedPhotosTimeline.kt")
+edit(source("PhotosHeaderSettings.kt"),"PhotosSort.Largest -> copy(sort = LibrarySort.Size, ascending = false)","PhotosSort.Largest -> copy(sort = LibrarySort.Size, ascending = false, grouping = LibraryGrouping.None)")
+anchor="""        if (isVideo) {
+            VideoDurationBadge("""
+edit(timeline,anchor,'''        if (entry.value.sizeBytes > 0L && stack == null && !entry.value.isHiddenOverlay) {
+            androidx.compose.material3.Surface(
+                modifier = Modifier.align(Alignment.BottomStart).padding(start = 4.dp, bottom = if (isVideo) 26.dp else 4.dp),
+                shape = GalleryShapes.Badge,
+                color = androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.72f),
+            ) {
+                androidx.compose.material3.Text(
+                    android.text.format.Formatter.formatShortFileSize(androidx.compose.ui.platform.LocalContext.current, entry.value.sizeBytes),
+                    color = androidx.compose.ui.graphics.Color.White,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                    maxLines = 1,
+                )
+            }
+        }
+'''+anchor)
+edit(source("LibraryDao.kt"),"interface LibraryDao {",'''interface LibraryDao {
+    @Query("SELECT COALESCE(sizeBytes, 0) FROM media_items WHERE volumeName=:volume AND mediaStoreId IN (:ids)")
+    suspend fun galerieSizes(volume: String, ids: List<Long>): List<Long>
+''')
+anchor="    private suspend fun selectedKeys(): List<MediaKey>"
+edit(g,anchor,'''    suspend fun selectionWeight(expected: Long): String = withContext(Dispatchers.IO) {
+        val active = runtime.value ?: return@withContext ""
+        val dao = active.database.libraryDao()
+        val keys = selectedKeys()
+        if (keys.size.toLong() != expected) return@withContext "Taille indisponible"
+        var total = 0L
+        for ((volume, entries) in keys.groupBy { it.volumeName }) {
+            for (batch in entries.chunked(400)) {
+                val sizes = dao.galerieSizes(volume, batch.map { it.mediaStoreId })
+                if (sizes.size != batch.size || sizes.any { it <= 0L }) return@withContext "Taille indisponible"
+                total += sizes.sum()
+            }
+        }
+        android.text.format.Formatter.formatFileSize(getApplication<Application>(), total)
+    }
+
+'''+anchor)
+anchor="    val selectionCount by viewModel.selectionCount.collectAsState()"
+edit(p,anchor,anchor+'''
+    val selectionSize by produceState("", selection, selectionCount) {
+        value = ""
+        if (selectionCount > 0L) {
+            kotlinx.coroutines.delay(180)
+            value = try { viewModel.selectionWeight(selectionCount) }
+                catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (_: Exception) { "Taille indisponible" }
+        }
+    }''')
+edit(p,"else -> SelectionActions(","else -> SelectionActions(\n                            selectionSize = selectionSize,")
+edit(p,"private fun SelectionActions(","private fun SelectionActions(\n    selectionSize: String,")
+anchor="        // The creation the user came to make sits above the bar"
+edit(p,anchor,'''        if (selectionSize.isNotBlank()) androidx.compose.material3.Text(selectionSize, style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
+'''+anchor)
+
+anchor="                verifiedRuntime = active\n                Log.i(LibraryLogTag, \"Invalidating timeline"
+edit(g,anchor,'''                if (mutableLocalAnalysisSwitches.value.isActive(LocalAnalysisFeature.Content)) {
+                    contentAnalysisTasks.forEach { task ->
+                        val state = mlScheduler.controlState(task)
+                        if (state.consentGranted && !state.paused && !state.requested) {
+                            if (verifiedRuntime !== active) mlScheduler.enqueue(task, MlRunMode.FullLibrary)
+                            else if (changedItems > 0L || reconcileUnobservedChanges) mlScheduler.enqueue(task, MlRunMode.Recent)
+                        }
+                    }
+                }
+'''+anchor)
+anchor="    private fun runContentAnalysis(enabled: Boolean) {"
+start=g.read_text(encoding="utf-8").index(anchor)
+data=g.read_text(encoding="utf-8")
+part=data[start:data.index("mutableDetectedContentEnabled.value = true",start)]
+edit(g,part,part.replace("MlRunMode.Recent","MlRunMode.FullLibrary"))
