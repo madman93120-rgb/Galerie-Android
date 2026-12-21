@@ -1306,3 +1306,27 @@ for screen, label in [(collectionScreen,"collections_people"),(peopleScreen,"peo
     assert token in content
     screen.write_text(content.replace(token,'"Regroupement"'),encoding="utf-8")
 assert "onPersonClick(person.clusterId)" in peopleScreen.read_text(encoding="utf-8")
+
+policyFile=source("MlWorkPolicy.kt")
+workerFile=source("MlChunkWorker.kt")
+schedFile=source("MlScheduler.kt")
+with policyFile.open("a",encoding="utf-8") as out:
+    out.write('''
+
+internal fun MlTaskType.usesPhotoAnalysisPowerPolicy(): Boolean = when (this) {
+    MlTaskType.ImageLabels, MlTaskType.Ocr, MlTaskType.FaceDetection,
+    MlTaskType.FaceEmbeddings, MlTaskType.PersonClustering -> true
+    else -> false
+}
+''')
+edit(policyFile,'fun forMode(mode: MlRunMode): MlWorkPolicy {','fun forMode(mode: MlRunMode, task: MlTaskType? = null): MlWorkPolicy {')
+edit(policyFile,'.setRequiresBatteryNotLow(true)', '.setRequiresBatteryNotLow(task?.usesPhotoAnalysisPowerPolicy() != true)')
+data=workerFile.read_text(encoding="utf-8")
+assert data.count("MlWorkPolicy.forMode(mode)")==2
+workerFile.write_text(data.replace("MlWorkPolicy.forMode(mode)","MlWorkPolicy.forMode(mode, task)"),encoding="utf-8")
+edit(workerFile,'                AndroidFullAnalysisEligibility(applicationContext),','''                if (task.usesPhotoAnalysisPowerPolicy()) FullAnalysisEligibility { true }
+                else AndroidFullAnalysisEligibility(applicationContext),''')
+edit(workerFile,'if (wait == MlBackoffWait.Charging) {','if (wait == MlBackoffWait.Charging && !task.usesPhotoAnalysisPowerPolicy()) {')
+edit(schedFile,'MlTaskType.entries.filter { state.requestedMode(it) == MlRunMode.FullLibrary }','MlTaskType.entries.filter { !it.usesPhotoAnalysisPowerPolicy() && state.requestedMode(it) == MlRunMode.FullLibrary }')
+edit(schedFile,'        state.waitReason(task)?.let { return it }','''        if (task.usesPhotoAnalysisPowerPolicy()) return state.waitReason(task)?.takeUnless { it == MlBackoffWait.Charging }
+        state.waitReason(task)?.let { return it }''')
