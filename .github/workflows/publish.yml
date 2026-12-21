@@ -34,8 +34,15 @@ jobs:
           apk,=Path("build").rglob("galerie-unsigned.apk")
           u=apk.read_bytes()
           assert hashlib.sha256(u).hexdigest()==data["unsigned"].lower()
-          i=data["offset"]
-          s=u[:i]+base64.b64decode(data["block"])+u[i:-22]+base64.b64decode(data["tail"])
+          import zlib
+          raw=zlib.decompress(base64.b64decode(data['extra']))
+          s=bytearray()
+          pos=0
+          for length,start,count in data['parts']:
+              s.extend(raw[pos:pos+length])
+              s.extend(u[start:start+count])
+              pos+=length
+          s.extend(raw[pos:])
           assert len(s)==m["size"] and hashlib.sha256(s).hexdigest()==m["sha256"].lower()
           Path("GalerieImad-%d.apk"%m["versionCode"]).write_bytes(s)
           Path("latest.json").write_text(json.dumps(m))
