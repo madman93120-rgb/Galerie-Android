@@ -10,6 +10,9 @@ on:
       - '.github/workflows/android.yml'
 permissions:
   contents: read
+concurrency:
+  group: galerie-compilation
+  cancel-in-progress: false
 jobs:
   assemble:
     runs-on: ubuntu-24.04
