@@ -1,0 +1,9 @@
+*.apk
+*.jks
+*.p12
+*.keystore
+*.dpapi
+local.properties
+.env
+upstream/
+galerie-feed.txt
