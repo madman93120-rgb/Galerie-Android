@@ -3,6 +3,11 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    paths:
+      - '*.kt'
+      - '*.xml'
+      - 'prepare.py'
+      - '.github/workflows/android.yml'
 permissions:
   contents: read
 jobs:

@@ -23,15 +23,24 @@ import org.json.JSONObject
 
 
 private suspend fun <T> fetch(feed: String, name: String, read: suspend (java.io.InputStream) -> T): T {
-    val c = URL(feed + name).openConnection() as HttpsURLConnection
-    try {
-        c.connectTimeout = 15000
-        c.readTimeout = 45000
-        c.instanceFollowRedirects = false
-        c.useCaches = false
-        check(c.responseCode == 200)
-        return c.inputStream.use { read(it) }
-    } finally { c.disconnect() }
+    var url = URL(feed + name)
+    repeat(6) {
+        require(url.protocol == "https" && url.port in listOf(-1,443) &&
+            url.userInfo == null && url.host in setOf("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"))
+        val c = url.openConnection() as HttpsURLConnection
+        try {
+            c.connectTimeout = 15000
+            c.readTimeout = 45000
+            c.instanceFollowRedirects = false
+            c.useCaches = false
+            when (c.responseCode) {
+                200 -> return c.inputStream.use { read(it) }
+                301, 302, 303, 307, 308 -> url = URL(url, checkNotNull(c.getHeaderField("Location")))
+                else -> error("HTTP " + c.responseCode)
+            }
+        } finally { c.disconnect() }
+    }
+    error("Redirections trop nombreuses")
 }
 
 @Suppress("DEPRECATION")
@@ -39,8 +48,7 @@ private suspend fun getUpdate(ctx: Context, progress: suspend (String) -> Unit):
     val pm = ctx.packageManager
     val flags = PackageManager.GET_SIGNING_CERTIFICATES
     val old = pm.getPackageInfo(ctx.packageName, flags)
-    val feed = ctx.assets.open("galerie-feed.txt").bufferedReader().use { it.readText().trim() }
-    require(feed.startsWith("https://") && feed.endsWith("/"))
+    val feed = "https://github.com/madman93120-rgb/Galerie-Android/releases/latest/download/"
     val info = fetch(feed, "latest.json") { input ->
         val bytes = java.io.ByteArrayOutputStream()
         val block = ByteArray(2048)
@@ -123,7 +131,7 @@ internal fun GalerieUpdateButton() {
     }
     Button(enabled = !busy && pending == null, onClick = {
         busy = true
-        message = "Recherche en cours…"
+        message = "Recherche sur GitHub…"
         scope.launch {
             try {
                 val file = withContext(Dispatchers.IO) {
@@ -141,7 +149,7 @@ internal fun GalerieUpdateButton() {
             } catch (e: Exception) {
                 pending = null
                 message = if (e is IllegalArgumentException) e.message.orEmpty()
-                    else "Mise à jour indisponible. Vérifie Internet et la connexion de Book 2."
+                    else "Mise à jour indisponible. Vérifie ta connexion Internet ou réessaie plus tard."
             } finally { busy = false }
         }
     }) { Text("Rechercher une mise à jour") }
