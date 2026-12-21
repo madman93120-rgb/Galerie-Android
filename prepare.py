@@ -415,3 +415,652 @@ edit(route,hint,'''        // A temporary row here would move the grid during a 
             }
         }
 ''')
+
+for condition in ["showStatusCards","!wideToolbar && showStatusCards"]:
+    edit(route, "if ("+condition+") LibraryIndexStatus(", "if ("+condition+" && presentationState != LibraryUiState.Ready) LibraryIndexStatus(")
+edit(route,'    onOpenSettings: () -> Unit = {},','''    onOpenSettings: () -> Unit = {},
+    onOpenBin: () -> Unit = {},
+    onCheckVersion: () -> Unit = {},
+    onLogoHold: () -> Unit = {},''')
+edit(route,'import androidx.compose.foundation.Image\n','import androidx.compose.foundation.Image\nimport androidx.compose.foundation.combinedClickable\n')
+edit(route,'            AssistChip(\n                onClick = onOpenDeviceFolders,','''            Image(
+                painter = androidx.compose.ui.res.painterResource(R.drawable.imad_mark),
+                contentDescription = "Galerie Imad",
+                modifier = Modifier.size(44.dp).combinedClickable(onClick = onOpenDeviceFolders, onLongClick = onLogoHold),
+            )
+            AssistChip(
+                onClick = onOpenDeviceFolders,''')
+edit(route,'                PhotosOverflowMenu(','                PhotosOverflowMenu(onOpenBin, onCheckVersion,')
+edit(route,'private fun PhotosOverflowMenu(','private fun PhotosOverflowMenu(onOpenBin: () -> Unit, onCheckVersion: () -> Unit,')
+edit(route,'            GalleryMenuItem(\n                text = stringResource(R.string.photos_menu_device_folders),','''            GalleryMenuItem(text = "Corbeille", icon = GalleryIcons.Trash,
+                onClick = { expanded = false; onOpenBin() })
+            GalleryMenuItem(text = "Mise à jour", icon = GalleryIcons.Download,
+                onClick = { expanded = false; onCheckVersion() })
+            GalleryMenuDivider()
+            GalleryMenuItem(
+                text = stringResource(R.string.photos_menu_device_folders),''')
+edit(p,'                        onOpenSettings = { route = SurfaceRoute.Settings },','''                        onOpenSettings = { route = SurfaceRoute.Settings },
+                        onOpenBin = { route = SurfaceRoute.Trash },
+                        onCheckVersion = { showImadUpdate = true },
+                        onLogoHold = { imadDoor.launch(android.content.Intent(context, ImadDoor::class.java)) },''')
+edit(p,'    var pendingRequestId by rememberSaveable','''    val imadDoor = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { if (it.resultCode == Activity.RESULT_OK) route = SurfaceRoute.PrivateAlbum }
+    var showImadUpdate by rememberSaveable { mutableStateOf(false) }
+    if (showImadUpdate) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { showImadUpdate = false }, title = { Text("Mise à jour") },
+        text = { Column { GalerieUpdateButton(autoStart = true) } },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = { showImadUpdate = false }) { Text("Fermer") } },
+    )
+    var pendingRequestId by rememberSaveable''')
+up=k/"GalerieUpdate.kt"
+edit(up,'internal fun GalerieUpdateButton() {','internal fun GalerieUpdateButton(autoStart: Boolean = false) {')
+edit(up,'    Button(enabled = !busy && pending == null, onClick = {','    fun checkNow() {')
+edit(up,'    }) { Text("Rechercher une mise à jour") }','''    }
+    LaunchedEffect(Unit) { if (autoStart) checkNow() }
+    Button(enabled = !busy && pending == null, onClick = ::checkNow) { Text("Rechercher une mise à jour") }''')
+edit(p,'''                        privateAlbumLabel = stringResource(R.string.m6_private_album),
+                        onPrivateAlbumClick = { route = SurfaceRoute.PrivateAlbum },''','''                        privateAlbumLabel = null,
+                        onPrivateAlbumClick = null,''')
+edit(p,'onMoveToPrivate = onMoveToPrivate.takeUnless { trashContext },','onMoveToPrivate = null,')
+edit(s,'    var showDetectedContent by rememberSaveable','''    val historyContext = androidx.compose.ui.platform.LocalContext.current
+    val historyPrefs = remember { historyContext.getSharedPreferences("recent_search_v1", 0) }
+    var recent by remember { mutableStateOf(runCatching {
+        val data = org.json.JSONArray(historyPrefs.getString("items","[]") ?: "[]")
+        List(data.length()) { data.getString(it) }
+    }.getOrDefault(emptyList<String>())) }
+    fun saveHistory(items: List<String>) {
+        recent = items.take(20)
+        historyPrefs.edit().putString("items", org.json.JSONArray(recent).toString()).apply()
+    }
+    fun rememberSearch(term: String) {
+        val q = term.trim()
+        if (q.isNotEmpty()) saveHistory(listOf(q) + recent.filterNot { it.equals(q,true) })
+    }
+    var showDetectedContent by rememberSaveable''')
+edit(s,'                    onSearch()','''                    rememberSearch(it)
+                    onQueryChange(it)
+                    onSearch()''')
+edit(s,'        if (query.isBlank()) {\n            SearchDiscovery(','''        if (query.isBlank() && recent.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Recherches récentes", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                TextButton(onClick = { saveHistory(emptyList()) }) { Text("Tout effacer") }
+            }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(recent, key = { it }) { term ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.OutlinedButton(onClick = {
+                            rememberSearch(term)
+                            pendingEchoes.clear()
+                            onQueryChange(term)
+                            onSearch()
+                            focusManager.clearFocus()
+                        }) { Text(term, maxLines = 1) }
+                        androidx.compose.material3.IconButton(onClick = { saveHistory(recent - term) }) {
+                            Icon(GalleryIcons.Trash, "Oublier " + term)
+                        }
+                    }
+                }
+            }
+        }
+        if (query.isBlank()) {
+            SearchDiscovery(''')
+edit(s,'                onTrashHits = onTrashHits,','                onTrashHits = { rememberSearch(query); onTrashHits(it) },')
+edit(s,'''                reset()
+                onTrashHits(targets)''','''                confirming = false
+                onTrashHits(targets)''')
+edit(s,'    val picked = remember(chosen, hits)', '''    LaunchedEffect(hits, loading) {
+        if (!loading && !allPages && chosen.isNotEmpty()) {
+            val left = chosen.intersect(hits.mapTo(mutableSetOf()) { id(it) })
+            if (left.isEmpty()) reset() else chosen = left
+        }
+    }
+    val picked = remember(chosen, hits)''')
+edit(g,'''        if (targets.isNotEmpty() && targets.size == selected.size)
+            beginTargetsAction(targets, MediaAction.Trash(true))''','''        if (targets.isEmpty() || targets.size != selected.size) {
+            galerieNotice("Résultats modifiés. Vérifie la sélection puis réessaie.")
+            return
+        }
+        try {
+            beginTargetsAction(targets, MediaAction.Trash(true))
+        } catch (_: Exception) {
+            galerieNotice("Impossible de demander la mise à la corbeille.")
+        }
+    }
+
+    private fun galerieNotice(text: String) {
+        android.widget.Toast.makeText(getApplication<Application>(), text, android.widget.Toast.LENGTH_LONG).show()''')
+edit(g,'        mutableActionLaunches.tryEmit(coordinator.stageChunk(targets))','''        val request = coordinator.stageChunk(targets)
+        viewModelScope.launch { mutableActionLaunches.emit(request) }''')
+edit(p,'            actionLauncher.launch(IntentSenderRequest.Builder(launch.intentSender).build())','''            try {
+                actionLauncher.launch(IntentSenderRequest.Builder(launch.intentSender).build())
+            } catch (_: Exception) {
+                pendingRequestId = null
+                viewModel.onSystemActionResult(launch.requestId, false)
+            }''')
+edit(g,'            val snapshot = coordinator.onSystemResult(requestId, approved)','''            val snapshot = coordinator.onSystemResult(requestId, approved)
+            if (approvedAction is MediaAction.Trash && approvedAction.enabled) {
+                val result = snapshot?.progress
+                when {
+                    !approved -> galerieNotice("Mise à la corbeille annulée ou refusée.")
+                    snapshot == null || result == null -> galerieNotice("Impossible de vérifier la mise à la corbeille.")
+                    snapshot.phase == com.librestatic.lightforge.core.mediastore.MediaActionPhase.Complete -> {
+                        galerieNotice("Éléments mis à la corbeille : " + result.completed +
+                            if (result.failed + result.skipped > 0) " · Non confirmés : " + (result.failed + result.skipped) else "")
+                    }
+                }
+            }''')
+edit(g,'            if (removals.isNotEmpty() && removedKeys.isNotEmpty()) releasePendingRemovals(removals, removedKeys)','''            if (removals.isNotEmpty() && removedKeys.isNotEmpty()) releasePendingRemovals(removals, removedKeys)
+            if (approved && approvedAction is MediaAction.Trash && approvedAction.enabled &&
+                snapshot?.phase == com.librestatic.lightforge.core.mediastore.MediaActionPhase.Complete &&
+                mutableSearch.value.query.isNotBlank()) search(mutableSearch.value.query)''')
+
+edit(s,'                onHit = onHit,','                onHit = { rememberSearch(query); onHit(it) },')
+mark=src/"feature/photos/src/main/res/drawable/imad_mark.xml"
+mark.parent.mkdir(exist_ok=True,parents=True)
+shutil.copy("ic_launcher_foreground.xml",mark)
+edit(main/"AndroidManifest.xml","    </application>",'''        <activity android:name="com.librestatic.lightforge.ImadDoor" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize" />
+        <activity android:name="com.librestatic.lightforge.ImadReceive" android:exported="true"
+            android:label="Galerie Imad – Importer" android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <action android:name="android.intent.action.SEND_MULTIPLE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="image/*"/>
+                <data android:mimeType="video/*"/>
+            </intent-filter>
+        </activity>
+    </application>''')
+
+(k/'ImadDoor.kt').write_text(r'''package com.librestatic.lightforge
+
+import android.app.Activity
+import android.content.*
+import android.graphics.*
+import android.media.MediaDataSource
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.*
+import android.provider.MediaStore
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.view.*
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.input.*
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.lifecycleScope
+import com.librestatic.lightforge.core.security.PrivateAlbumCrypto as BoxCrypto
+import com.librestatic.lightforge.core.security.PrivateSeekableReader
+import kotlinx.coroutines.*
+import java.io.*
+import java.security.*
+import java.security.spec.*
+import javax.crypto.*
+import javax.crypto.spec.*
+
+private const val DEVICE_ALIAS = "galerie.imad.lock.v1"
+private fun randomBytes(n: Int) = ByteArray(n).also { SecureRandom().nextBytes(it) }
+private fun pinKey(pin: String, salt: ByteArray): SecretKey {
+    val spec = PBEKeySpec(pin.toCharArray(), salt, 600000, 256)
+    return try { SecretKeySpec(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded, "AES") }
+    finally { spec.clearPassword() }
+}
+private fun seal(bytes: ByteArray, key: SecretKey): ByteArray {
+    val c = Cipher.getInstance("AES/GCM/NoPadding")
+    c.init(Cipher.ENCRYPT_MODE, key)
+    return c.iv + c.doFinal(bytes)
+}
+private fun unseal(bytes: ByteArray, key: SecretKey): ByteArray {
+    val c = Cipher.getInstance("AES/GCM/NoPadding")
+    c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, 12))
+    return c.doFinal(bytes, 12, bytes.size - 12)
+}
+private fun deviceKey(create: Boolean): SecretKey {
+    val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    (store.getKey(DEVICE_ALIAS, null) as? SecretKey)?.let { return it }
+    check(create)
+    return KeyGenerator.getInstance("AES", "AndroidKeyStore").run {
+        init(KeyGenParameterSpec.Builder(DEVICE_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256).build())
+        generateKey()
+    }
+}
+private fun wrap(mode: Int, key: Key, value: ByteArray): ByteArray {
+    val c = Cipher.getInstance("RSA/ECB/OAEPPadding")
+    c.init(mode, key, OAEPParameterSpec("SHA-256","MGF1",MGF1ParameterSpec.SHA256,PSource.PSpecified.DEFAULT))
+    return c.doFinal(value)
+}
+private fun File.persist(bytes: ByteArray) = outputStream().use { it.write(bytes); it.fd.sync() }
+private class Locker(ctx: Context) {
+    val root = File(ctx.noBackupFilesDir,"imad-lock").apply { mkdirs() }
+    val config = File(root,"profile")
+    private fun profile() = unseal(config.readBytes(), deviceKey(false))
+    fun publicKey(): PublicKey {
+        val bytes = profile()
+        val end = 20 + java.nio.ByteBuffer.wrap(bytes,16,4).int
+        return KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(bytes.copyOfRange(20,end)))
+    }
+    fun open(pin: String, create: Boolean): PrivateKey = synchronized(Locker::class.java) {
+        if (create) {
+            check(!config.exists() && root.listFiles()?.none { it.isDirectory } == true)
+            val pair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+            val salt = randomBytes(16)
+            val publicBytes = pair.public.encoded
+            val size = java.nio.ByteBuffer.allocate(4).putInt(publicBytes.size).array()
+            val bytes = salt + size + publicBytes + seal(pair.private.encoded, pinKey(pin,salt))
+            val temp = File(root,"profile.tmp")
+            temp.persist(seal(bytes,deviceKey(true)))
+            check(temp.renameTo(config))
+        }
+        val bytes = profile()
+        val clear = unseal(bytes.copyOfRange(20 + java.nio.ByteBuffer.wrap(bytes,16,4).int,bytes.size),pinKey(pin,bytes.copyOfRange(0,16)))
+        val privateKey = try { KeyFactory.getInstance("RSA").generatePrivate(PKCS8EncodedKeySpec(clear)) } finally { clear.fill(0) }
+        val proof = randomBytes(32)
+        check(wrap(Cipher.DECRYPT_MODE,privateKey,wrap(Cipher.ENCRYPT_MODE,publicKey(),proof)).contentEquals(proof))
+        privateKey
+    }
+    fun entries() = root.listFiles().orEmpty().filter { it.isDirectory && it.name.startsWith("item-") }.sortedByDescending { it.lastModified() }
+}
+private class Source(val folder: File, privateKey: PrivateKey) {
+    private val raw = wrap(Cipher.DECRYPT_MODE,privateKey,File(folder,"key").readBytes())
+    private val key = SecretKeySpec(raw,0,32,"AES")
+    val digest = raw.copyOfRange(32,64)
+    val mime = String(raw,64,raw.size-64,Charsets.UTF_8)
+    val file = File(folder,"data")
+    fun reader() = PrivateSeekableReader.open(file,key,digest)
+    fun write(out: OutputStream) { file.inputStream().use { BoxCrypto.decryptStream(it,out,key,digest) } }
+}
+private class VideoBytes(private val src: PrivateSeekableReader): MediaDataSource() {
+    override fun getSize() = src.plaintextBytes
+    override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int) = src.readAt(position,buffer,offset,size)
+    override fun close() { src.close() }
+}
+private fun image(src: Source, limit: Int): Bitmap? = src.reader().use { reader ->
+    fun stream() = object: InputStream() {
+        var pos = 0L
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = reader.readAt(pos,b,off,len)
+            if (n > 0) pos += n
+            return n
+        }
+        override fun read(): Int {
+            val b = ByteArray(1)
+            return if (read(b,0,1) < 0) -1 else b[0].toInt() and 255
+        }
+    }
+    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeStream(stream(),null,opts)
+    opts.inJustDecodeBounds = false
+    opts.inSampleSize = 1
+    while (maxOf(opts.outWidth,opts.outHeight)/opts.inSampleSize > limit) opts.inSampleSize *= 2
+    BitmapFactory.decodeStream(stream(),null,opts)
+}
+private val previewDispatcher = Dispatchers.IO.limitedParallelism(2)
+private fun thumbnail(src: Source): Bitmap? {
+    if (!src.mime.startsWith("video/")) return image(src,420)
+    return VideoBytes(src.reader()).use { data ->
+        val decoder = android.media.MediaMetadataRetriever()
+        try {
+            decoder.setDataSource(data)
+            decoder.getScaledFrameAtTime(0L,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,360,360)
+        } finally { decoder.release() }
+    }
+}
+private fun export(ctx: Context, src: Source) {
+    val resolver = ctx.contentResolver
+    val movie = src.mime.startsWith("video/")
+    val collection = if (movie) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+    val values = ContentValues().apply {
+        put("_display_name","Galerie_" + System.currentTimeMillis() + "." + (android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(src.mime) ?: if (movie) "mp4" else "jpg"))
+        put("mime_type",src.mime)
+        put("is_pending",1)
+    }
+    val uri = requireNotNull(resolver.insert(collection,values))
+    try {
+        requireNotNull(resolver.openOutputStream(uri)).use { src.write(it) }
+        check(resolver.update(uri,ContentValues().apply { put("is_pending",0) },null,null) == 1)
+    } catch (e: Exception) { resolver.delete(uri,null,null); throw e }
+}
+
+private fun storeOne(ctx: Context, store: Locker, uri: Uri): ByteArray {
+    require(uri.scheme == "content" && uri.authority != ctx.packageName + ".fileprovider")
+    val resolver = ctx.contentResolver
+    val mime = requireNotNull(resolver.getType(uri))
+    require((mime.startsWith("video/") || mime.startsWith("image/")) && mime.length < 100)
+    val id = java.util.UUID.randomUUID().toString()
+    val tmp = File(store.root,"tmp-" + id)
+    check(tmp.mkdir())
+    try {
+        val pub = store.publicKey()
+        val key = BoxCrypto.generateDataKey()
+        val body = File(tmp,"data")
+        val info = requireNotNull(resolver.openInputStream(uri)).use { input ->
+            body.outputStream().use { out ->
+                BoxCrypto.encryptStream(input,out,key,mime).also { out.fd.sync() }
+            }
+        }
+        check(info.totalEncryptedSize > 0)
+        val wrapped = wrap(Cipher.ENCRYPT_MODE,pub,key.encoded + info.sha256 + mime.toByteArray())
+        File(tmp,"key").persist(wrapped)
+        check(File(tmp,"key").readBytes().contentEquals(wrapped))
+        PrivateSeekableReader.open(body,key,info.sha256).use { check(it.plaintextBytes == info.totalEncryptedSize) }
+        check(tmp.renameTo(File(store.root,"item-" + id)))
+        return info.sha256
+    } finally { if (tmp.exists()) tmp.deleteRecursively() }
+}
+private fun original(ctx: Context, uri: Uri, hash: ByteArray): Boolean {
+    if (uri.authority != "media" || uri.query != null || uri.fragment != null ||
+        !Regex("/[a-zA-Z0-9_-]+/(images/media|video/media|file)/[0-9]+").matches(uri.path.orEmpty())) return false
+    val md = MessageDigest.getInstance("SHA-256")
+    requireNotNull(ctx.contentResolver.openInputStream(uri)).use { stream ->
+        val bytes = ByteArray(131072)
+        while (true) {
+            val n = stream.read(bytes)
+            if (n < 0) break
+            md.update(bytes,0,n)
+        }
+    }
+    return MessageDigest.isEqual(md.digest(),hash)
+}
+
+class ImadDoor : ComponentActivity() {
+    private var unlocked by mutableStateOf<PrivateKey?>(null)
+    private var epoch by mutableIntStateOf(0)
+    private var job: Job? = null
+    override fun onPause() {
+        epoch++
+        unlocked = null
+        job?.cancel()
+        super.onPause()
+    }
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        val store = Locker(this)
+        setContent {
+            MaterialTheme {
+                Surface(Modifier.fillMaxSize()) {
+                    val key = unlocked
+                    if (key == null) androidx.compose.runtime.key(epoch) { Pin(store) } else Album(store,key)
+                }
+            }
+        }
+    }
+    @Composable private fun Pin(store: Locker) {
+        val prefs = remember { getSharedPreferences("lock-limit",0) }
+        val fresh = remember { !store.config.exists() }
+        var code by remember { mutableStateOf("") }
+        var repeatCode by remember { mutableStateOf("") }
+        var busy by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf("") }
+        Column(Modifier.systemBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(26.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text(if (fresh) "Créer le code du coffre" else "Album privé",style = MaterialTheme.typography.headlineSmall)
+            if (fresh) Text("Choisis un PIN indépendant de 6 à 12 chiffres. Sans ce code ou après désinstallation, les fichiers seront irrécupérables. Exporte tes fichiers importants avant de désinstaller.")
+            OutlinedTextField(code,{ if (it.length <= 12 && it.all { c -> c in '0'..'9' }) code = it },
+                label = { Text("Code PIN") }, singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+            if (fresh) OutlinedTextField(repeatCode,{ repeatCode = it.take(12) },
+                label = { Text("Confirmer le PIN") }, singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+            if (error.isNotBlank()) Text(error)
+            Button(enabled = !busy && code.length >= 6, onClick = {
+                val wait = prefs.getLong("next",0) - System.currentTimeMillis()
+                when {
+                    wait > 0 -> error = "Réessaie dans " + (wait/1000+1) + " s."
+                    fresh && code != repeatCode -> error = "Les deux codes diffèrent."
+                    else -> {
+                        val input = code
+                        val attempt = epoch
+                        busy = true
+                        code = ""
+                        repeatCode = ""
+                        job = lifecycleScope.launch {
+                            try {
+                                val result = withContext(Dispatchers.IO) { store.open(input,fresh) }
+                                if (attempt == epoch) {
+                                    prefs.edit().clear().apply()
+                                    unlocked = result
+                                }
+                            } catch (e: CancellationException) { throw e }
+                            catch (_: Exception) {
+                                val n = prefs.getInt("tries",0)+1
+                                prefs.edit().putInt("tries",n).putLong("next",System.currentTimeMillis() +
+                                    if (n < 5) 0L else 30000L * (1L shl minOf(n-5,6))).apply()
+                                error = if (fresh) "Création impossible. Rouvre le coffre." else "PIN incorrect ou coffre inaccessible."
+                            } finally { busy = false }
+                        }
+                    }
+                }
+            }) { Text(if (busy) "Vérification…" else if (fresh) "Créer" else "Ouvrir") }
+            TextButton(onClick = { finish() }) { Text("Retour à la galerie") }
+        }
+    }
+    @Composable private fun Album(store: Locker, secret: PrivateKey) {
+        var entries by remember { mutableStateOf(store.entries()) }
+        var selected by remember { mutableStateOf<File?>(null) }
+        var erase by remember { mutableStateOf(false) }
+        var exporting by remember { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+        val current = selected
+        BackHandler(enabled = current != null) { selected = null }
+        Column(Modifier.systemBarsPadding().padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { if (current == null) finish() else selected = null }) { Text("Retour") }
+                Text("Coffre · " + entries.size,modifier = Modifier.weight(1f))
+                TextButton(onClick = { finish() }) { Text("Verrouiller") }
+            }
+            if (current == null) {
+                if (getDatabasePath("lightforge-private.db").exists()) TextButton(onClick = {
+                    setResult(Activity.RESULT_OK)
+                    finish()
+                }) { Text("Ancien album · verrouillage du téléphone") }
+                Text("Pour ajouter des fichiers, utilise Partager → Galerie Imad – Importer.", modifier = Modifier.padding(8.dp))
+                LazyVerticalGrid(columns = GridCells.Adaptive(105.dp), horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    items(entries,key = { it.name }) { entry ->
+                        val preview by produceState<Pair<Bitmap?,Boolean>?>(null,entry) {
+                            value = withContext(previewDispatcher) {
+                                runCatching {
+                                    val src = Source(entry,secret)
+                                    thumbnail(src) to src.mime.startsWith("video/")
+                                }.getOrNull()
+                            }
+                        }
+                        Box(Modifier.aspectRatio(1f).background(androidx.compose.ui.graphics.Color.DarkGray)
+                            .clickable { selected = entry },contentAlignment = Alignment.Center) {
+                            val bmp = preview?.first
+                            if (bmp != null) Image(bmp.asImageBitmap(),"Fichier privé",Modifier.fillMaxSize(),contentScale = ContentScale.Crop)
+                            else Text("Ouvrir",color = androidx.compose.ui.graphics.Color.White)
+                            if (preview?.second == true) Text("▶",color = androidx.compose.ui.graphics.Color.White)
+                        }
+                    }
+                }
+            } else {
+                val src = remember(current) { runCatching { Source(current,secret) }.getOrNull() }
+                if (src == null) Text("Impossible de lire ce fichier. Il reste dans le coffre.")
+                else {
+                    Row {
+                        TextButton(enabled = !exporting, onClick = {
+                            exporting = true
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) { runCatching { export(applicationContext,src) }.isSuccess }
+                                exporting = false
+                                Toast.makeText(this@ImadDoor, if (ok) "Copie visible dans la galerie" else "Export impossible",Toast.LENGTH_LONG).show()
+                            }
+                        }) { Text(if (exporting) "Export…" else "Exporter une copie") }
+                        TextButton(enabled = !exporting, onClick = { erase = true }) { Text("Supprimer") }
+                    }
+                    if (erase) AlertDialog(onDismissRequest = { erase = false },
+                        title = { Text("Supprimer définitivement du coffre ?") },
+                        confirmButton = { TextButton(onClick = {
+                            erase = false
+                            if (current.deleteRecursively()) {
+                                selected = null
+                                entries = store.entries()
+                            } else Toast.makeText(this@ImadDoor,"Suppression impossible",Toast.LENGTH_LONG).show()
+                        }) { Text("Supprimer") } },
+                        dismissButton = { TextButton(onClick = { erase = false }) { Text("Annuler") } })
+                    if (src.mime.startsWith("video/")) PrivateMovie(src)
+                    else {
+                        val picture by produceState<Bitmap?>(null, current) {
+                            value = withContext(Dispatchers.IO) { runCatching { image(src,3000) }.getOrNull() }
+                        }
+                        val bmp = picture
+                        if (bmp == null) Text("Ouverture…") else Image(bmp.asImageBitmap(),"Photo",Modifier.fillMaxSize())
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun PrivateMovie(src: Source) {
+    val player = remember(src) { MediaPlayer() }
+    var ready by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf(false) }
+    var ratio by remember { mutableFloatStateOf(1f) }
+    var bytes by remember { mutableStateOf<VideoBytes?>(null) }
+    DisposableEffect(player) {
+        onDispose { player.release(); bytes?.close() }
+    }
+    LaunchedEffect(src) {
+        var handle: VideoBytes? = null
+        try {
+            withContext(Dispatchers.IO) { handle = VideoBytes(src.reader()) }
+            bytes = handle
+            handle = null
+            player.setDataSource(requireNotNull(bytes))
+            player.setOnErrorListener { _,_,_ -> failure = true; true }
+            player.setOnPreparedListener {
+                if (it.videoHeight > 0) ratio = it.videoWidth.toFloat()/it.videoHeight
+                ready = true
+                it.start()
+            }
+            player.prepareAsync()
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { failure = true }
+        finally { handle?.close() }
+    }
+    if (failure) Text("Lecture indisponible. Tu peux exporter une copie.")
+    else {
+        Text(if (ready) "Toucher la vidéo pour lire ou mettre en pause" else "Vérification de la vidéo…")
+        AndroidView(factory = { ctx ->
+            SurfaceView(ctx).apply {
+                setSecure(true)
+                player.setDisplay(holder)
+                setOnClickListener {
+                    if (ready && !failure) { if (player.isPlaying) player.pause() else player.start() }
+                }
+            }
+        },modifier = Modifier.fillMaxWidth().aspectRatio(ratio))
+    }
+}
+
+@Suppress("DEPRECATION")
+class ImadReceive : ComponentActivity() {
+    private var status by mutableStateOf("Préparation…")
+    private var done by mutableStateOf(false)
+    private var ask by mutableStateOf(false)
+    private var removable = emptyList<Uri>()
+    private var copied = 0
+    private var total = 0
+    private val request = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
+        finishReport(if (it.resultCode == Activity.RESULT_OK) removable.size else 0)
+    }
+    private fun finishReport(removed: Int) {
+        status = "Importés : " + copied + " sur " + total + "\nOriginaux mis à la corbeille : " + removed +
+            if (copied > removed) "\nDes originaux restent visibles. Vérifie la galerie." else ""
+        done = true
+    }
+    private fun trash() {
+        ask = false
+        try {
+            val pending = MediaStore.createTrashRequest(contentResolver,removable,true)
+            request.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+        } catch (_: Exception) { finishReport(0) }
+    }
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        setContent {
+            MaterialTheme {
+                Surface(Modifier.fillMaxSize()) {
+                    Column(Modifier.systemBarsPadding().padding(24.dp),verticalArrangement = Arrangement.Center) {
+                        Text("Galerie Imad – Importer",style = MaterialTheme.typography.titleLarge)
+                        Text(status,modifier = Modifier.padding(vertical = 18.dp))
+                        if (ask) {
+                            Button(onClick = { trash() }) { Text("Mettre les originaux à la corbeille") }
+                            TextButton(onClick = { ask = false; finishReport(0) }) { Text("Conserver les originaux") }
+                        } else if (done) Button(onClick = { finish() }) { Text("Fermer") }
+                        else LinearProgressIndicator()
+                    }
+                }
+            }
+        }
+        if (state != null) {
+            status = "Import interrompu ou terminé. Vérifie le coffre et les originaux avant de réessayer."
+            done = true
+            return
+        }
+        val store = Locker(this)
+        if (!store.config.isFile) {
+            status = "Configure d’abord l’import dans Galerie Imad par un appui long sur le logo. Aucun fichier déplacé."
+            done = true
+            return
+        }
+        val uris = runCatching {
+            val list = when (intent.action) {
+                Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+                Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+                else -> emptyList()
+            }
+            list.filterIsInstance<Uri>().distinct()
+        }.getOrDefault(emptyList())
+        total = uris.size
+        if (total == 0) { status = "Aucun média reçu."; done = true; return }
+        lifecycleScope.launch {
+            val checked = mutableListOf<Uri>()
+            uris.forEachIndexed { index, uri ->
+                status = "Chiffrement et vérification " + (index + 1) + " / " + total
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val digest = storeOne(applicationContext,store,uri)
+                        runCatching { original(applicationContext,uri,digest) }.getOrDefault(false)
+                    }.getOrNull()
+                }
+                if (result != null) copied++
+                if (result == true) checked.add(uri)
+            }
+            removable = checked
+            if (checked.isEmpty() || copied != total) finishReport(0)
+            else if (Build.VERSION.SDK_INT >= 31 && MediaStore.canManageMedia(this@ImadReceive)) {
+                // A third-party app can send an explicit intent. Never silently remove on its authority.
+                status = "Copies vérifiées : " + copied + ". Déplacer les " + checked.size + " originaux ?"
+                ask = true
+            } else {
+                status = "Copies vérifiées. Confirmation Android…"
+                trash()
+            }
+        }
+    }
+}
+''',encoding='utf-8')
