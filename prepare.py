@@ -331,3 +331,62 @@ start=g.read_text(encoding="utf-8").index(anchor)
 data=g.read_text(encoding="utf-8")
 part=data[start:data.index("mutableDetectedContentEnabled.value = true",start)]
 edit(g,part,part.replace("MlRunMode.Recent","MlRunMode.FullLibrary"))
+
+drag=source("MediaSelection.kt")
+edit(drag,'''    enabled: Boolean = true,
+): Modifier = composed {
+    val currentItemAtIndex''','''    enabled: Boolean = true,
+    swipeWhenSelecting: Boolean = false,
+): Modifier = composed {
+    val allowSwipe by rememberUpdatedState(swipeWhenSelecting)
+    val currentItemAtIndex''')
+edit(drag,'''                val held = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                val index = indexAt(held.position) ?: return@awaitEachGesture''','''                val index = indexAt(down.position) ?: return@awaitEachGesture
+                val held = if (!allowSwipe) {
+                    awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                } else {
+                    // A horizontal stroke starts immediately. Let vertical scrolling, taps
+                    // and multi-touch pass through until we actually take the gesture.
+                    var last = down
+                    val accepted = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                        var horizontal = false
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val move = event.changes.singleOrNull() ?: break
+                            if (move.id != down.id || !move.pressed || move.isConsumed) break
+                            last = move
+                            val delta = move.position - down.position
+                            if (delta.getDistance() > viewConfiguration.touchSlop) {
+                                horizontal = kotlin.math.abs(delta.x) > kotlin.math.abs(delta.y)
+                                if (horizontal) move.consume()
+                                break
+                            }
+                        }
+                        horizontal
+                    }
+                    if (accepted == false) return@awaitEachGesture
+                    last
+                }''')
+edit(drag,'''                paintThrough(index)
+                restartAutoScroll(held.position)''','''                paintThrough(index)
+                indexAt(held.position)?.let(::paintThrough)
+                restartAutoScroll(held.position)''')
+edit(drag,'if (change.isConsumed) break','if (change.isConsumed || event.changes.size > 1) break')
+edit(timeline,'.lazyGridDragSelection(','.lazyGridDragSelection(\n                swipeWhenSelecting = selectionMode,')
+edit(s,'import androidx.compose.foundation.combinedClickable','import com.librestatic.lightforge.core.designsystem.lazyGridDragSelection')
+edit(s,'.combinedClickable(onClick = onClick, onLongClick = onHold)', '.clickable(onClick = onClick)')
+edit(s,'modifier = Modifier.fillMaxSize().testTag(SEARCH_RESULTS_GRID_TEST_TAG),','''modifier = Modifier.fillMaxSize().testTag(SEARCH_RESULTS_GRID_TEST_TAG)
+                .lazyGridDragSelection(
+                    state = gridState,
+                    enabled = !allPages && !confirming,
+                    swipeWhenSelecting = selecting,
+                    itemAtIndex = { hits.getOrNull(it) },
+                    itemKey = { it.key },
+                    isSelected = { id(it) in chosen },
+                    onSelectionChange = { hit, mark ->
+                        if (!selecting) focus.clearFocus()
+                        selecting = true
+                        val key = id(hit)
+                        chosen = if (mark) chosen + key else chosen - key
+                    },
+                ),''')
