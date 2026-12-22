@@ -979,7 +979,20 @@ class ImadDoor : ComponentActivity() {
 class ImadReceive : ComponentActivity() {
     private var status by mutableStateOf("Préparation…")
     private var done by mutableStateOf(false)
-    private var ask by mutableStateOf(false)
+    private var countdown by mutableIntStateOf(0)
+    private var interrupted = false
+    override fun onPause() {
+        interrupted = true
+        super.onPause()
+    }
+    private fun senderCanRead(uri: Uri): Boolean =
+        if (Build.VERSION.SDK_INT >= 35) runCatching {
+            initialCaller.checkContentUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+        else intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0 &&
+            checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
     private var removable = emptyList<Uri>()
     private var copied = 0
     private var total = 0
@@ -988,11 +1001,10 @@ class ImadReceive : ComponentActivity() {
     }
     private fun finishReport(removed: Int) {
         status = "Importés : " + copied + " sur " + total + "\nOriginaux mis à la corbeille : " + removed +
-            if (copied > removed) "\nDes originaux restent visibles. Vérifie la galerie." else ""
+            if (total > removed) "\nCertains originaux peuvent rester visibles. Vérifie la galerie." else ""
         done = true
     }
     private fun trash() {
-        ask = false
         try {
             val pending = MediaStore.createTrashRequest(contentResolver,removable,true)
             request.launch(IntentSenderRequest.Builder(pending.intentSender).build())
@@ -1007,9 +1019,10 @@ class ImadReceive : ComponentActivity() {
                     Column(Modifier.systemBarsPadding().padding(24.dp),verticalArrangement = Arrangement.Center) {
                         Text("Galerie Imad – Importer",style = MaterialTheme.typography.titleLarge)
                         Text(status,modifier = Modifier.padding(vertical = 18.dp))
-                        if (ask) {
-                            Button(onClick = { trash() }) { Text("Mettre les originaux à la corbeille") }
-                            TextButton(onClick = { ask = false; finishReport(0) }) { Text("Conserver les originaux") }
+                        if (countdown > 0) {
+                            Button(onClick = { interrupted = true; countdown = 0; finishReport(0) }) {
+                                Text("Annuler le retrait")
+                            }
                         } else if (done) Button(onClick = { finish() }) { Text("Fermer") }
                         else LinearProgressIndicator()
                     }
@@ -1038,26 +1051,50 @@ class ImadReceive : ComponentActivity() {
         total = uris.size
         if (total == 0) { status = "Aucun média reçu."; done = true; return }
         lifecycleScope.launch {
-            val checked = mutableListOf<Uri>()
+            val checked = linkedMapOf<Uri, ByteArray>()
             uris.forEachIndexed { index, uri ->
                 status = "Chiffrement et vérification " + (index + 1) + " / " + total
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
-                        val digest = storeOne(applicationContext,store,uri)
-                        runCatching { original(applicationContext,uri,digest) }.getOrDefault(false)
+                        require(senderCanRead(uri))
+                        storeOne(applicationContext,store,uri)
                     }.getOrNull()
                 }
                 if (result != null) copied++
-                if (result == true) checked.add(uri)
+                if (result != null) checked[uri] = result
             }
-            removable = checked
-            if (checked.isEmpty() || copied != total) finishReport(0)
-            else if (Build.VERSION.SDK_INT >= 31 && MediaStore.canManageMedia(this@ImadReceive)) {
-                // A third-party app can send an explicit intent. Never silently remove on its authority.
-                status = "Copies vérifiées : " + copied + ". Déplacer les " + checked.size + " originaux ?"
-                ask = true
-            } else {
-                status = "Copies vérifiées. Confirmation Android…"
+            if (copied != total || interrupted) {
+                finishReport(0)
+                return@launch
+            }
+            status = "Vérification des originaux…"
+            removable = withContext(Dispatchers.IO) {
+                checked.mapNotNull { (uri, digest) ->
+                    runCatching {
+                        val target = if (uri.authority == "media") uri
+                            else MediaStore.getMediaUri(applicationContext, uri) ?: return@runCatching null
+                        target.takeIf { original(applicationContext, it, digest) }
+                    }.getOrNull()
+                }.distinct()
+            }
+            if (removable.isEmpty() || interrupted) {
+                finishReport(0)
+                return@launch
+            }
+            // Only initiate reversible removal while this share stays visible.
+            if (Build.VERSION.SDK_INT >= 31 && MediaStore.canManageMedia(this@ImadReceive)) {
+                for (seconds in 3 downTo 1) {
+                    if (interrupted || !hasWindowFocus()) { interrupted = true; break }
+                    countdown = seconds
+                    status = "Coffre vérifié. Originaux vers la corbeille (" + removable.size + ") dans " + seconds + " s."
+                    delay(1000L)
+                    if (done) return@launch
+                }
+                countdown = 0
+            }
+            if (interrupted || !hasWindowFocus() || isFinishing) finishReport(0)
+            else {
+                status = "Retrait des originaux vérifiés…"
                 trash()
             }
         }
