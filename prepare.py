@@ -605,6 +605,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.lifecycle.lifecycleScope
 import com.librestatic.lightforge.core.security.PrivateAlbumCrypto as BoxCrypto
 import com.librestatic.lightforge.core.security.PrivateSeekableReader
@@ -857,14 +859,16 @@ class ImadDoor : ComponentActivity() {
     @Composable private fun Album(store: Locker, secret: PrivateKey) {
         var entries by remember { mutableStateOf(store.entries()) }
         var selected by remember { mutableStateOf<File?>(null) }
-        var erase by remember { mutableStateOf(false) }
+        var erase by remember(selected) { mutableStateOf(false) }
+        var deleting by remember { mutableStateOf(false) }
+        val kinds = remember(secret) { mutableMapOf<File,Boolean>() }
         var exporting by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
         val current = selected
-        BackHandler(enabled = current != null) { selected = null }
-        Column(Modifier.systemBarsPadding().padding(12.dp)) {
+        BackHandler(enabled = current != null) { if (!deleting) selected = null }
+        Column(Modifier.fillMaxSize().systemBarsPadding().padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { if (current == null) finish() else selected = null }) { Text("Retour") }
+                TextButton(enabled = !deleting, onClick = { if (current == null) finish() else selected = null }) { Text("Retour") }
                 Text("Coffre · " + entries.size,modifier = Modifier.weight(1f))
                 TextButton(onClick = { finish() }) { Text("Verrouiller") }
             }
@@ -898,8 +902,33 @@ class ImadDoor : ComponentActivity() {
                 val src = remember(current) { runCatching { Source(current,secret) }.getOrNull() }
                 if (src == null) Text("Impossible de lire ce fichier. Il reste dans le coffre.")
                 else {
-                    Row {
-                        TextButton(enabled = !exporting, onClick = {
+                    val movie = src.mime.startsWith("video/")
+                    var previous by remember(current) { mutableStateOf<File?>(null) }
+                    var following by remember(current) { mutableStateOf<File?>(null) }
+                    var scanned by remember(current) { mutableStateOf(!movie) }
+                    LaunchedEffect(current) {
+                        if (movie) {
+                            val index = entries.indexOf(current)
+                            suspend fun findVideo(step: Int): File? {
+                                var i = index + step
+                                while (i in entries.indices) {
+                                    ensureActive()
+                                    val f = entries[i]
+                                    val yes = kinds[f] ?: withContext(Dispatchers.IO) {
+                                        runCatching { Source(f,secret).mime.startsWith("video/") }.getOrDefault(false)
+                                    }.also { kinds[f] = it }
+                                    if (yes) return f
+                                    i += step
+                                }
+                                return null
+                            }
+                            following = findVideo(1)
+                            previous = findVideo(-1)
+                            scanned = true
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(enabled = !exporting && !deleting, onClick = {
                             exporting = true
                             scope.launch {
                                 val ok = withContext(Dispatchers.IO) { runCatching { export(applicationContext,src) }.isSuccess }
@@ -907,19 +936,31 @@ class ImadDoor : ComponentActivity() {
                                 Toast.makeText(this@ImadDoor, if (ok) "Copie visible dans la galerie" else "Export impossible",Toast.LENGTH_LONG).show()
                             }
                         }) { Text(if (exporting) "Export…" else "Exporter une copie") }
-                        TextButton(enabled = !exporting, onClick = { erase = true }) { Text("Supprimer") }
+                        TextButton(enabled = !exporting && !deleting && scanned, onClick = { erase = true }) { Text("✕  Supprimer",color = MaterialTheme.colorScheme.error) }
                     }
                     if (erase) AlertDialog(onDismissRequest = { erase = false },
                         title = { Text("Supprimer définitivement du coffre ?") },
                         confirmButton = { TextButton(onClick = {
                             erase = false
-                            if (current.deleteRecursively()) {
-                                selected = null
-                                entries = store.entries()
-                            } else Toast.makeText(this@ImadDoor,"Suppression impossible",Toast.LENGTH_LONG).show()
+                            deleting = true
                         }) { Text("Supprimer") } },
                         dismissButton = { TextButton(onClick = { erase = false }) { Text("Annuler") } })
-                    if (src.mime.startsWith("video/")) PrivateMovie(src)
+                    if (deleting) {
+                        CircularProgressIndicator()
+                        LaunchedEffect(current, deleting) {
+                            val after = following ?: previous
+                            val ok = withContext(Dispatchers.IO) {
+                                runCatching { current.deleteRecursively() }.getOrDefault(false)
+                            }
+                            if (ok) {
+                                entries = store.entries()
+                                selected = after?.takeIf { it in entries }
+                            } else Toast.makeText(this@ImadDoor,"Suppression impossible",Toast.LENGTH_LONG).show()
+                            deleting = false
+                        }
+                    } else if (movie) PrivateMovie(src,
+                        previous?.let { f -> { selected = f } },
+                        following?.let { f -> { selected = f } }, erase || exporting)
                     else {
                         val picture by produceState<Bitmap?>(null, current) {
                             value = withContext(Dispatchers.IO) { runCatching { image(src,3000) }.getOrNull() }
@@ -933,7 +974,8 @@ class ImadDoor : ComponentActivity() {
     }
 }
 
-@Composable private fun PrivateMovie(src: Source) {
+@Composable private fun ColumnScope.PrivateMovie(src: Source, previous: (() -> Unit)?, next: (() -> Unit)?, suspended: Boolean) {
+    val blocked by rememberUpdatedState(suspended)
     var attempt by remember(src) { mutableIntStateOf(0) }
     key(src, attempt) {
         var ready by remember { mutableStateOf(false) }
@@ -942,12 +984,36 @@ class ImadDoor : ComponentActivity() {
         var target by remember { mutableStateOf<SurfaceHolder?>(null) }
         var playing by remember { mutableStateOf(false) }
         var player by remember { mutableStateOf<MediaPlayer?>(null) }
+        var duration by remember { mutableIntStateOf(0) }
+        var position by remember { mutableIntStateOf(0) }
+        var dragging by remember { mutableStateOf(false) }
+        fun time(ms: Int): String {
+            val sec = ms.coerceAtLeast(0) / 1000
+            return "%d:%02d".format(sec / 60, sec % 60)
+        }
+        fun seek(ms: Int) {
+            if (!ready || blocked || duration <= 0) return
+            position = ms.coerceIn(0, duration)
+            runCatching { player?.seekTo(position.toLong(), MediaPlayer.SEEK_CLOSEST) }
+                .onFailure { error = "Déplacement impossible" }
+        }
+        LaunchedEffect(ready, playing, blocked) {
+            val p = player ?: return@LaunchedEffect
+            if (ready && blocked && playing) {
+                runCatching { p.pause() }
+                playing = false
+            }
+            while (ready && playing && !blocked) {
+                if (!dragging) position = runCatching { p.currentPosition }.getOrDefault(position).coerceIn(0, duration)
+                delay(250)
+            }
+        }
         fun toggle() {
             val p = player ?: return
-            if (!ready || error != null || target?.surface?.isValid != true) return
+            if (blocked || !ready || error != null || target?.surface?.isValid != true) return
             try {
                 if (p.isPlaying) { p.pause(); playing = false }
-                else { p.start(); playing = true }
+                else { if (duration > 0 && position >= duration) seek(0); p.start(); playing = true }
             } catch (_: Exception) { error = "Lecture interrompue" }
         }
         val message = error
@@ -955,8 +1021,7 @@ class ImadDoor : ComponentActivity() {
             Text(message)
             TextButton(onClick = { attempt++ }) { Text("Réessayer") }
         } else {
-            if (ready) TextButton(onClick = { toggle() }) { Text(if (playing) "Pause" else "Lire") }
-            else Text(if (target == null) "Ouverture du lecteur…" else "Vérification de la vidéo…")
+            Box(Modifier.weight(1f).fillMaxWidth().background(androidx.compose.ui.graphics.Color.Black),contentAlignment = Alignment.Center) {
             AndroidView(factory = { ctx ->
                 SurfaceView(ctx).apply {
                     setSecure(true)
@@ -976,7 +1041,25 @@ class ImadDoor : ComponentActivity() {
                     })
                     setOnClickListener { toggle() }
                 }
-            }, modifier = Modifier.fillMaxWidth().aspectRatio(ratio))
+            }, modifier = Modifier.aspectRatio(ratio))
+            if (!ready) CircularProgressIndicator()
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(time(position),style = MaterialTheme.typography.labelMedium)
+                Slider(value = position.toFloat(), onValueChange = { dragging = true; position = it.toInt() },
+                    valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
+                    enabled = ready && duration > 0 && !blocked,
+                    onValueChangeFinished = { seek(position); dragging = false },
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
+                Text(time(duration),style = MaterialTheme.typography.labelMedium)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                TextButton(enabled = previous != null && !blocked,onClick = { previous?.invoke() },modifier = Modifier.semantics { contentDescription = "Vidéo précédente" }) { Text("◀") }
+                TextButton(enabled = ready && !blocked,onClick = { seek(position - 10000) }) { Text("−10 s") }
+                FilledTonalButton(enabled = ready && !blocked,onClick = { toggle() },contentPadding = PaddingValues(horizontal = 10.dp)) { Text(if (playing) "Pause" else "Lire") }
+                TextButton(enabled = ready && !blocked,onClick = { seek(position + 10000) }) { Text("+10 s") }
+                TextButton(enabled = next != null && !blocked,onClick = { next?.invoke() },modifier = Modifier.semantics { contentDescription = "Vidéo suivante" }) { Text("▶") }
+            }
             val output = target
             if (output != null) LaunchedEffect(output) {
                 var data: VideoBytes? = null
@@ -995,11 +1078,12 @@ class ImadDoor : ComponentActivity() {
                     p.setOnPreparedListener { mp ->
                         if (player === mp && target === output && output.surface.isValid && error == null) {
                             if (mp.videoWidth > 0 && mp.videoHeight > 0) ratio = mp.videoWidth.toFloat()/mp.videoHeight
+                            duration = mp.duration.coerceAtLeast(0)
                             ready = true
                             toggle()
                         }
                     }
-                    p.setOnCompletionListener { if (player === it) playing = false }
+                    p.setOnCompletionListener { if (player === it) { playing = false; position = duration } }
                     p.setDataSource(requireNotNull(data))
                     p.prepareAsync()
                     kotlinx.coroutines.awaitCancellation()
