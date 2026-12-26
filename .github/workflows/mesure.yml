@@ -1,0 +1,208 @@
+name: Mesure Gradle sans publication
+on:
+  push:
+    branches: ['bench/galerie-cache-261226-2dab1f']
+    paths: ['.github/workflows/mesure.yml']
+permissions:
+  contents: read
+jobs:
+  temoin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: LibreStatic/lightforge
+          ref: 89e09cc458620ba4fd199176e8d80bfbc5937b2a
+          persist-credentials: false
+          path: upstream
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            upstream/**/*.gradle.kts
+            upstream/gradle/libs.versions.toml
+            upstream/gradle/wrapper/gradle-wrapper.properties
+      # setup-java restores dependencies, but its immutable key can leave
+      # the same old task outputs in place across many source changes.
+      - name: Réutiliser les résultats Gradle des versions précédentes
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: galerie-arm64-gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            galerie-arm64-gradle-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Préparer Android et les sources
+        run: |
+          echo "76805e32c009c0cf0dd5d206bddc9fb22ea42e84db904b764f3047de095493f3  upstream/gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.3.13750724" "cmake;3.22.1"
+          GITHUB_RUN_NUMBER=16 python3 prepare.py
+      - name: Modifier le même texte du lecteur
+        run: |
+          f=upstream/app/src/main/kotlin/com/librestatic/lightforge/ImadDoor.kt
+          grep -q 'Lecture interrompue' "$f"
+          sed -i 's/Lecture interrompue/Lecture en pause/' "$f"
+      - name: Compiler et vérifier
+        working-directory: upstream
+        shell: bash
+        run: |
+          set -eo pipefail
+          df -h .
+          t=$SECONDS
+          bash gradlew :app:assembleOfflineRelease --build-cache --parallel --no-daemon --no-configuration-cache --max-workers=3 -Plightforge.allFilesAccess=false -Plightforge.abis=arm64-v8a -Plightforge.versionCode=10018 | tee ../build.log
+          echo "BUILD_SECONDS=$((SECONDS-t))"
+          apk=$(ls app/build/outputs/apk/offline/release/*unsigned.apk)
+          "$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging "$apk" | head -1 > ../package.txt || test -s ../package.txt
+          grep "name='fr.imad.galerie' versionCode='10018'" ../package.txt
+          python3 - "$apk" <<'PY'
+          import zipfile,sys,hashlib
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              assert {p.split('/')[1] for p in z.namelist() if p.startswith('lib/')} == {'arm64-v8a'}
+              code = sorted(i for i in z.namelist() if i.endswith('.dex'))
+              assert any(b'Lecture en pause' in z.read(i) for i in code) == (sys.argv[0]=='-' and 'Lecture en pause' in open('app/src/main/kotlin/com/librestatic/lightforge/ImadDoor.kt').read())
+              print("DEX_HASH",hashlib.sha256(b''.join(z.read(i) for i in code)).hexdigest())
+          PY
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: LibreStatic/lightforge
+          ref: 89e09cc458620ba4fd199176e8d80bfbc5937b2a
+          persist-credentials: false
+          path: upstream
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            upstream/**/*.gradle.kts
+            upstream/gradle/libs.versions.toml
+            upstream/gradle/wrapper/gradle-wrapper.properties
+      # setup-java restores dependencies, but its immutable key can leave
+      # the same old task outputs in place across many source changes.
+      - name: Réutiliser les résultats Gradle des versions précédentes
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: galerie-arm64-gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            galerie-arm64-gradle-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Préparer Android et les sources
+        run: |
+          echo "76805e32c009c0cf0dd5d206bddc9fb22ea42e84db904b764f3047de095493f3  upstream/gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.3.13750724" "cmake;3.22.1"
+          GITHUB_RUN_NUMBER=16 python3 prepare.py
+      - name: Compiler et vérifier
+        working-directory: upstream
+        shell: bash
+        run: |
+          set -eo pipefail
+          df -h .
+          t=$SECONDS
+          bash gradlew :app:assembleOfflineRelease --build-cache --parallel --no-daemon --no-configuration-cache --max-workers=3 -Plightforge.allFilesAccess=false -Plightforge.abis=arm64-v8a -Plightforge.versionCode=10018 | tee ../build.log
+          echo "BUILD_SECONDS=$((SECONDS-t))"
+          apk=$(ls app/build/outputs/apk/offline/release/*unsigned.apk)
+          "$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging "$apk" | head -1 > ../package.txt || test -s ../package.txt
+          grep "name='fr.imad.galerie' versionCode='10018'" ../package.txt
+          python3 - "$apk" <<'PY'
+          import zipfile,sys,hashlib
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              assert {p.split('/')[1] for p in z.namelist() if p.startswith('lib/')} == {'arm64-v8a'}
+              code = sorted(i for i in z.namelist() if i.endswith('.dex'))
+              assert any(b'Lecture en pause' in z.read(i) for i in code) == (sys.argv[0]=='-' and 'Lecture en pause' in open('app/src/main/kotlin/com/librestatic/lightforge/ImadDoor.kt').read())
+              print("DEX_HASH",hashlib.sha256(b''.join(z.read(i) for i in code)).hexdigest())
+          PY
+      - name: Sauver les intermédiaires
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            upstream/**/build
+            upstream/**/.cxx
+            upstream/.gradle
+            !upstream/.gradle/configuration-cache
+            !upstream/**/build/outputs/apk
+          key: galerie-workspace-${{ github.run_id }}
+  intermediaires:
+    needs: reference
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: LibreStatic/lightforge
+          ref: 89e09cc458620ba4fd199176e8d80bfbc5937b2a
+          persist-credentials: false
+          path: upstream
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            upstream/**/*.gradle.kts
+            upstream/gradle/libs.versions.toml
+            upstream/gradle/wrapper/gradle-wrapper.properties
+      # setup-java restores dependencies, but its immutable key can leave
+      # the same old task outputs in place across many source changes.
+      - name: Réutiliser les résultats Gradle des versions précédentes
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: galerie-arm64-gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            galerie-arm64-gradle-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Préparer Android et les sources
+        run: |
+          echo "76805e32c009c0cf0dd5d206bddc9fb22ea42e84db904b764f3047de095493f3  upstream/gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.3.13750724" "cmake;3.22.1"
+          GITHUB_RUN_NUMBER=16 python3 prepare.py
+      - name: Restaurer les intermédiaires
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          fail-on-cache-miss: true
+          path: |
+            upstream/**/build
+            upstream/**/.cxx
+            upstream/.gradle
+            !upstream/.gradle/configuration-cache
+            !upstream/**/build/outputs/apk
+          key: galerie-workspace-${{ github.run_id }}
+      - name: Modifier le même texte du lecteur
+        run: |
+          f=upstream/app/src/main/kotlin/com/librestatic/lightforge/ImadDoor.kt
+          grep -q 'Lecture interrompue' "$f"
+          sed -i 's/Lecture interrompue/Lecture en pause/' "$f"
+      - name: Compiler et vérifier
+        working-directory: upstream
+        shell: bash
+        run: |
+          set -eo pipefail
+          df -h .
+          t=$SECONDS
+          bash gradlew :app:assembleOfflineRelease --build-cache --parallel --no-daemon --no-configuration-cache --max-workers=3 -Plightforge.allFilesAccess=false -Plightforge.abis=arm64-v8a -Plightforge.versionCode=10018 | tee ../build.log
+          echo "BUILD_SECONDS=$((SECONDS-t))"
+          apk=$(ls app/build/outputs/apk/offline/release/*unsigned.apk)
+          "$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging "$apk" | head -1 > ../package.txt || test -s ../package.txt
+          grep "name='fr.imad.galerie' versionCode='10018'" ../package.txt
+          python3 - "$apk" <<'PY'
+          import zipfile,sys,hashlib
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              assert {p.split('/')[1] for p in z.namelist() if p.startswith('lib/')} == {'arm64-v8a'}
+              code = sorted(i for i in z.namelist() if i.endswith('.dex'))
+              assert any(b'Lecture en pause' in z.read(i) for i in code) == (sys.argv[0]=='-' and 'Lecture en pause' in open('app/src/main/kotlin/com/librestatic/lightforge/ImadDoor.kt').read())
+              print("DEX_HASH",hashlib.sha256(b''.join(z.read(i) for i in code)).hexdigest())
+          PY
