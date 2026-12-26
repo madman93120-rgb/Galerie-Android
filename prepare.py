@@ -934,44 +934,84 @@ class ImadDoor : ComponentActivity() {
 }
 
 @Composable private fun PrivateMovie(src: Source) {
-    val player = remember(src) { MediaPlayer() }
-    var ready by remember { mutableStateOf(false) }
-    var failure by remember { mutableStateOf(false) }
-    var ratio by remember { mutableFloatStateOf(1f) }
-    var bytes by remember { mutableStateOf<VideoBytes?>(null) }
-    DisposableEffect(player) {
-        onDispose { player.release(); bytes?.close() }
-    }
-    LaunchedEffect(src) {
-        var handle: VideoBytes? = null
-        try {
-            withContext(Dispatchers.IO) { handle = VideoBytes(src.reader()) }
-            bytes = handle
-            handle = null
-            player.setDataSource(requireNotNull(bytes))
-            player.setOnErrorListener { _,_,_ -> failure = true; true }
-            player.setOnPreparedListener {
-                if (it.videoHeight > 0) ratio = it.videoWidth.toFloat()/it.videoHeight
-                ready = true
-                it.start()
-            }
-            player.prepareAsync()
-        } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { failure = true }
-        finally { handle?.close() }
-    }
-    if (failure) Text("Lecture indisponible. Tu peux exporter une copie.")
-    else {
-        Text(if (ready) "Toucher la vidéo pour lire ou mettre en pause" else "Vérification de la vidéo…")
-        AndroidView(factory = { ctx ->
-            SurfaceView(ctx).apply {
-                setSecure(true)
-                player.setDisplay(holder)
-                setOnClickListener {
-                    if (ready && !failure) { if (player.isPlaying) player.pause() else player.start() }
+    var attempt by remember(src) { mutableIntStateOf(0) }
+    key(src, attempt) {
+        var ready by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf<String?>(null) }
+        var ratio by remember { mutableFloatStateOf(1f) }
+        var target by remember { mutableStateOf<SurfaceHolder?>(null) }
+        var playing by remember { mutableStateOf(false) }
+        var player by remember { mutableStateOf<MediaPlayer?>(null) }
+        fun toggle() {
+            val p = player ?: return
+            if (!ready || error != null || target?.surface?.isValid != true) return
+            try {
+                if (p.isPlaying) { p.pause(); playing = false }
+                else { p.start(); playing = true }
+            } catch (_: Exception) { error = "Lecture interrompue" }
+        }
+        val message = error
+        if (message != null) {
+            Text(message)
+            TextButton(onClick = { attempt++ }) { Text("Réessayer") }
+        } else {
+            if (ready) TextButton(onClick = { toggle() }) { Text(if (playing) "Pause" else "Lire") }
+            else Text(if (target == null) "Ouverture du lecteur…" else "Vérification de la vidéo…")
+            AndroidView(factory = { ctx ->
+                SurfaceView(ctx).apply {
+                    setSecure(true)
+                    holder.addCallback(object : SurfaceHolder.Callback {
+                        override fun surfaceCreated(h: SurfaceHolder) { target = h }
+                        override fun surfaceChanged(h: SurfaceHolder, format: Int, w: Int, height: Int) {
+                            if (h.surface.isValid) target = h
+                        }
+                        override fun surfaceDestroyed(h: SurfaceHolder) {
+                            if (target === h) {
+                                target = null
+                                ready = false
+                                playing = false
+                                runCatching { player?.setDisplay(null) }
+                            }
+                        }
+                    })
+                    setOnClickListener { toggle() }
+                }
+            }, modifier = Modifier.fillMaxWidth().aspectRatio(ratio))
+            val output = target
+            if (output != null) LaunchedEffect(output) {
+                var data: VideoBytes? = null
+                var active: MediaPlayer? = null
+                try {
+                    withContext(Dispatchers.IO) { data = VideoBytes(src.reader()) }
+                    if (target !== output || !output.surface.isValid) return@LaunchedEffect
+                    val p = MediaPlayer()
+                    active = p
+                    player = p
+                    p.setDisplay(output)
+                    p.setOnErrorListener { mp, what, extra ->
+                        if (player === mp && target === output) error = "Lecture impossible ($what / $extra)"
+                        true
+                    }
+                    p.setOnPreparedListener { mp ->
+                        if (player === mp && target === output && output.surface.isValid && error == null) {
+                            if (mp.videoWidth > 0 && mp.videoHeight > 0) ratio = mp.videoWidth.toFloat()/mp.videoHeight
+                            ready = true
+                            toggle()
+                        }
+                    }
+                    p.setOnCompletionListener { if (player === it) playing = false }
+                    p.setDataSource(requireNotNull(data))
+                    p.prepareAsync()
+                    kotlinx.coroutines.awaitCancellation()
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { error = "Impossible d’ouvrir cette vidéo" }
+                finally {
+                    if (player === active) { player = null; ready = false; playing = false }
+                    runCatching { active?.release() }
+                    runCatching { data?.close() }
                 }
             }
-        },modifier = Modifier.fillMaxWidth().aspectRatio(ratio))
+        }
     }
 }
 
