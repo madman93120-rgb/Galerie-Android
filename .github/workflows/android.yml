@@ -36,6 +36,15 @@ jobs:
             upstream/**/*.gradle.kts
             upstream/gradle/libs.versions.toml
             upstream/gradle/wrapper/gradle-wrapper.properties
+      # setup-java restores dependencies, but its immutable key can leave
+      # the same old task outputs in place across many source changes.
+      - name: Réutiliser les résultats Gradle des versions précédentes
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: galerie-arm64-gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            galerie-arm64-gradle-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Préparer Android et les sources
         run: |
           echo "76805e32c009c0cf0dd5d206bddc9fb22ea42e84db904b764f3047de095493f3  upstream/gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
@@ -44,7 +53,7 @@ jobs:
       - name: Compilation sans signature
         working-directory: upstream
         run: |
-          bash gradlew :app:assembleOfflineRelease --no-daemon --no-configuration-cache --max-workers=3 -Plightforge.allFilesAccess=false -Plightforge.abis=arm64-v8a -Plightforge.versionCode=$((10002 + GITHUB_RUN_NUMBER))
+          bash gradlew :app:assembleOfflineRelease --build-cache --parallel --no-daemon --no-configuration-cache --max-workers=3 -Plightforge.allFilesAccess=false -Plightforge.abis=arm64-v8a -Plightforge.versionCode=$((10002 + GITHUB_RUN_NUMBER))
           cp app/build/outputs/apk/offline/release/*unsigned.apk ../galerie-unsigned.apk
       - name: Vérifier les architectures
         run: |
