@@ -1,0 +1,42 @@
+name: Publish signed Galerie Imad 1.0.18
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-local-10018.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: galerie-release
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Fetch and verify the signed APK from Book 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 --fail --retry 3 --connect-timeout 20 --max-time 1200 'https://desktop-ifqvgrg.tail2c3097.ts.net/galerie-release-10018.apk' -o GalerieImad-10018.apk
+          test "$(stat -c%s GalerieImad-10018.apk)" = 224864067
+          echo '225c4a207f8dbf71f4bf5ddfda9ecc170035092a8358b15d4f1c6f60fa0dc21c  GalerieImad-10018.apk' | sha256sum -c -
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$signer" verify --print-certs GalerieImad-10018.apk | tee cert.txt
+          grep -Fi 'certificate SHA-256 digest: c38852add07ec0095986f38774556029154634290588a2005b914c9b96b0063a' cert.txt
+          "$(dirname "$signer")/aapt2" dump badging GalerieImad-10018.apk | grep -F "name='fr.imad.galerie' versionCode='10018' versionName='1.0.18'"
+          printf '%s\n' '{"package":"fr.imad.galerie","versionCode":10018,"versionName":"1.0.18","sha256":"225C4A207F8DBF71F4BF5DDFDA9ECC170035092A8358B15D4F1C6F60FA0DC21C","size":224864067}' > latest.json
+      - name: Publish verified updater assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view v1.0.18 --json isDraft >/dev/null 2>&1; then
+            echo 'Release already exists; refusing to overwrite.'
+            exit 1
+          fi
+          gh release create v1.0.18 GalerieImad-10018.apk latest.json --draft --title 'Galerie Imad 1.0.18' --notes 'Android ARM64 : favoris, amélioration des photos, interface et actualisation du coffre.'
+          gh release view v1.0.18 --json assets --jq '.assets[] | [.name,.size] | @tsv' > assets.tsv
+          grep -Fx $'GalerieImad-10018.apk\t224864067' assets.tsv
+          grep -F $'latest.json\t' assets.tsv
+          gh release edit v1.0.18 --draft=false --latest
