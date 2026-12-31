@@ -1,0 +1,42 @@
+name: Publish signed Galerie Imad 1.0.22
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-local-10022.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: galerie-release
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Fetch and verify the signed APK from Book 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 --fail --retry 3 --connect-timeout 20 --max-time 1200 'https://desktop-ifqvgrg.tail2c3097.ts.net/galerie-release-10022.apk' -o GalerieImad-10022.apk
+          test "$(stat -c%s GalerieImad-10022.apk)" = 224552771
+          echo '21cd2d1a34d1f7e5b438e8943da5a90f8ce3859d1288877bf32097cb584446ab  GalerieImad-10022.apk' | sha256sum -c -
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$signer" verify --print-certs GalerieImad-10022.apk | tee cert.txt
+          grep -Fi 'certificate SHA-256 digest: c38852add07ec0095986f38774556029154634290588a2005b914c9b96b0063a' cert.txt
+          "$(dirname "$signer")/aapt2" dump badging GalerieImad-10022.apk | grep -F "name='fr.imad.galerie' versionCode='10022' versionName='1.0.22'"
+          printf '%s\n' '{"package":"fr.imad.galerie","versionCode":10022,"versionName":"1.0.22","sha256":"21CD2D1A34D1F7E5B438E8943DA5A90F8CE3859D1288877BF32097CB584446AB","size":224552771}' > latest.json
+      - name: Publish verified updater assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view v1.0.22 --json isDraft >/dev/null 2>&1; then
+            echo 'Release already exists; refusing to overwrite.'
+            exit 1
+          fi
+          gh release create v1.0.22 GalerieImad-10022.apk latest.json --draft --title 'Galerie Imad 1.0.22' --notes 'Android ARM64 : favoris, corbeille, coffre PIN, miniatures, progression TinyCLIP, recherche française locale, priorité navigation et nom Galerie Imad.'
+          gh release view v1.0.22 --json assets --jq '.assets[] | [.name,.size] | @tsv' > assets.tsv
+          grep -Fx $'GalerieImad-10022.apk\t224552771' assets.tsv
+          grep -F $'latest.json\t' assets.tsv
+          gh release edit v1.0.22 --draft=false --latest
