@@ -1,0 +1,71 @@
+name: Galerie Imad 1.0.21 cloud build
+on:
+  workflow_dispatch:
+  push:
+    branches: [imad-cloud-build]
+    paths:
+      - 'gallery-v10021/**'
+      - '.github/workflows/imad-cloud-10021.yml'
+permissions:
+  contents: read
+concurrency:
+  group: imad-cloud-build
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: LibreStatic/lightforge
+          ref: 89e09cc458620ba4fd199176e8d80bfbc5937b2a
+          path: upstream
+          submodules: false
+          persist-credentials: false
+      - name: Apply exact Imad source changes
+        run: |
+          set -euo pipefail
+          base64 -d gallery-v10021/source.patch.gz.b64 > source.patch.gz
+          echo 'a2b056fb0ecef8dc143352009385bceb69932355912609760cde25a33c1a9d35  source.patch.gz' | sha256sum -c -
+          gzip -dc source.patch.gz > source.patch
+          git -C upstream apply --check "$PWD/source.patch"
+          git -C upstream apply "$PWD/source.patch"
+          git -C upstream diff --stat
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            upstream/**/*.gradle.kts
+            upstream/gradle/libs.versions.toml
+            upstream/gradle/wrapper/gradle-wrapper.properties
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: imad-cloud-gradle-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            imad-cloud-gradle-v1-${{ runner.os }}-
+      - name: Prepare Android SDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.3.13750724" "cmake;3.22.1"
+      - name: Compile on GitHub (test only)
+        working-directory: upstream
+        run: |
+          bash gradlew :app:assembleOfflineRelease --no-configuration-cache --max-workers=3 --no-parallel -Plightforge.allFilesAccess=false -Plightforge.abis=arm64-v8a -Plightforge.versionCode=10021 --build-cache --no-daemon
+          cp app/build/outputs/apk/offline/release/*unsigned.apk ../galerie-unsigned.apk
+      - name: Verify package and version
+        run: |
+          "$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging galerie-unsigned.apk | grep -F "name='fr.imad.galerie' versionCode='10021'"
+          sha256sum galerie-unsigned.apk
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Galerie-ARM64-10021
+          path: galerie-unsigned.apk
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
